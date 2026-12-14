@@ -1,0 +1,58 @@
+name: DW_apb_ssi
+source: DW_apb_ssi.v
+shell: shells/DW_apb_ssi.v
+ports_fp: 24:d3bd5df9fb8a
+interfaces:
+- name: apb
+  proto: apb
+  profile: apb2
+  role: slave
+  sig:
+    psel: psel
+    penable: penable
+    pwrite: pwrite
+    paddr: paddr
+    pwdata: pwdata
+    prdata: prdata
+  clock: pclk
+clocks:
+- port: pclk
+  domain: apb
+- port: ssi_clk
+  domain: apb
+resets:
+- port: presetn
+  pol: low
+  domain: apb
+- port: ssi_rst_n
+  pol: low
+  domain: apb
+title: SPI 控制器（APB，单线模式）
+category: periph
+interrupts:
+- name: irq
+  sources:
+  - port: ssi_txe_intr_n
+    level: low
+  - port: ssi_txo_intr_n
+    level: low
+  - port: ssi_rxf_intr_n
+    level: low
+  - port: ssi_rxo_intr_n
+    level: low
+  - port: ssi_rxu_intr_n
+    level: low
+  - port: ssi_mst_intr_n
+    level: low
+pins:
+  export:
+    rxd: spi_miso
+    sclk_out: spi_sclk
+    ss_0_n: spi_cs_n
+    txd: spi_mosi
+    ssi_oe_n: spi_mosi_oe_n
+  tie:
+    ss_in_n: 1'b1
+  open:
+  - ssi_sleep
+  - ssi_busy

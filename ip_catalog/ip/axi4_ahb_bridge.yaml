@@ -1,0 +1,62 @@
+name: axi4_ahb_bridge
+shell: shells/axi4_ahb_bridge.v
+ports_fp: 39:f0f8ac7b422c
+interfaces:
+- name: s
+  proto: axi
+  profile: axi4
+  role: slave
+  sig:
+    awaddr: s_awaddr
+    awlen: s_awlen
+    awsize: s_awsize
+    awburst: s_awburst
+    awprot: s_awprot
+    awvalid: s_awvalid
+    awready: s_awready
+    wdata: s_wdata
+    wstrb: s_wstrb
+    wlast: s_wlast
+    wvalid: s_wvalid
+    wready: s_wready
+    bresp: s_bresp
+    bvalid: s_bvalid
+    bready: s_bready
+    araddr: s_araddr
+    arlen: s_arlen
+    arsize: s_arsize
+    arburst: s_arburst
+    arprot: s_arprot
+    arvalid: s_arvalid
+    arready: s_arready
+    rdata: s_rdata
+    rresp: s_rresp
+    rlast: s_rlast
+    rvalid: s_rvalid
+    rready: s_rready
+  clock: aclk
+- name: m
+  proto: ahb
+  profile: ahb_lite
+  role: master
+  sig:
+    haddr: m_haddr
+    htrans: m_htrans
+    hwrite: m_hwrite
+    hsize: m_hsize
+    hburst: m_hburst
+    hprot: m_hprot
+    hwdata: m_hwdata
+    hready: m_hready
+    hrdata: m_hrdata
+    hresp: m_hresp
+  clock: aclk
+clocks:
+- port: aclk
+  domain: bus
+resets:
+- port: aresetn
+  pol: low
+  domain: bus
+title: AXI4 转 AHB-Lite 桥（示例）
+category: bridge

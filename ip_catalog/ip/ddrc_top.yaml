@@ -1,0 +1,206 @@
+name: ddrc_top
+source: ddrc_top.v
+shell: shells/ddrc_top.v
+ports_fp: 1222:7080595e10d2
+interfaces:
+- name: port_1
+  proto: axi
+  profile: axi3
+  role: slave
+  sig:
+    araddr: araddr_1
+    arburst: arburst_1
+    arcache: arcache_1
+    arid: arid_1
+    arlen: arlen_1
+    arlock: arlock_1
+    arpoison: arpoison_1
+    arprot: arprot_1
+    arqos: arqos_1
+    arready: arready_1
+    arsize: arsize_1
+    arurgent: arurgent_1
+    aruser: aruser_1
+    arvalid: arvalid_1
+    awaddr: awaddr_1
+    awburst: awburst_1
+    awcache: awcache_1
+    awid: awid_1
+    awlen: awlen_1
+    awlock: awlock_1
+    awpoison: awpoison_1
+    awprot: awprot_1
+    awqos: awqos_1
+    awready: awready_1
+    awsize: awsize_1
+    awurgent: awurgent_1
+    awuser: awuser_1
+    awvalid: awvalid_1
+    bid: bid_1
+    bready: bready_1
+    bresp: bresp_1
+    bvalid: bvalid_1
+    rdata: rdata_1
+    rid: rid_1
+    rlast: rlast_1
+    rready: rready_1
+    rresp: rresp_1
+    rvalid: rvalid_1
+    wdata: wdata_1
+    wid: wid_1
+    wlast: wlast_1
+    wready: wready_1
+    wstrb: wstrb_1
+    wuser: wuser_1
+    wvalid: wvalid_1
+  clock: aclk_1
+- name: ahb
+  proto: ahb
+  profile: ahb
+  role: slave
+  clock: ahb_hclk
+  sig:
+    haddr: haddr
+    htrans: htrans
+    hwrite: hwrite
+    hsize: hsize
+    hburst: hburst
+    hprot: hprot
+    hmastlock: hmastlock
+    hmaster: hmaster
+    hready: hready
+    hwdata: hwdata
+    hsel: hsel_s1
+    hrdata: hrdata_s1
+    hreadyout: hready_resp_s1
+    hresp: hresp_s1
+    hsplit: hsplit_s1
+clocks:
+- port: aclk_1
+  domain: ddrc
+- port: ddrc_clk
+  domain: ddrc
+- port: ddrc_pclk
+  domain: ddrc_reg
+- port: ddrphy_clk
+  domain: phy
+- port: ddrphy_pclk
+  domain: phy_reg
+- port: ahb_hclk
+  domain: ddrc_ahb
+- port: osc_clk
+  domain: osc
+resets:
+- port: aresetn_1
+  pol: low
+  domain: ddrc
+- port: ddrc_reset_n
+  pol: low
+  domain: ddrc
+- port: ddrc_preset_n
+  pol: low
+  domain: ddrc_reg
+- port: ahb_hreset_n
+  pol: low
+  domain: ddrc_ahb
+- port: ddrphy_preset_n
+  pol: low
+  domain: phy_reg
+- port: ddrphy_reset_n
+  pol: low
+  domain: phy
+title: DDR 控制器子系统（控制器 + PHY）
+category: mem
+pins:
+  bus:
+    ddr_addr:
+      dir: output
+      width: 16
+      bits: DDR_AD{n}
+    ddr_dq:
+      dir: inout
+      width: 72
+      bits: DDR_DQ{n}
+    ddr_dm:
+      dir: output
+      width: 9
+      bits: DDR_DQM{n}
+    ddr_dqs:
+      dir: inout
+      width: 9
+      bits: DDR_DQS{n}_P
+    ddr_dqs_n:
+      dir: inout
+      width: 9
+      bits: DDR_DQS{n}_N
+    ddr_ba:
+      dir: output
+      width: 3
+      bits: DDR_BA{n}
+    ddr_bg:
+      dir: output
+      width: 2
+      bits:
+        1: DDR_BG1
+  export:
+    DDR_ALERTN: ddr_alertn
+    DDR_CASN: ddr_casn
+    DDR_CKE: ddr_cke
+    DDR_CKN: ddr_ckn
+    DDR_CKP: ddr_ckp
+    DDR_CSN: ddr_csn
+    DDR_ODT: ddr_odt
+    DDR_PARITY: ddr_parity
+    DDR_RASN: ddr_rasn
+    DDR_RESETN: ddr_resetn
+    DDR_WEN: ddr_wen
+    DDR_ZQ: ddr_zq
+  tie:
+    DDRPHY_PLL_VDD: '1'
+    DDRPHY_VDD: '1'
+    DDRPHY_VSH: '1'
+    DDRPHY_VSS: '1'
+    DDRPHY_VDDQ0: '1'
+    DDRPHY_VDDQ1: '1'
+    DDRPHY_VDDQ2: '1'
+    DDRPHY_VDDQ3: '1'
+    DDRPHY_VSSQ: '0'
+    DDRPHY_VSSQ1: '0'
+    SCAN_MODE_i: '0'
+    VREFI: 11'h7FF
+    VREFI_ZQ: '1'
+    ddrphy_scan_sel: '0'
+    ddrphy_ac_atpg_lu_ctrl: '0'
+    ddrphy_ac_atpg_se: '0'
+    ddrphy_ac_atpg_si: '0'
+    ddrphy_ck_atpg_se: '0'
+    ddrphy_ck_atpg_si: '0'
+    sysc2ddrphy_dfi_data_byte_disable: '0'
+    sysc2ddrphy_phy_smode: '0'
+  rules:
+  - match: ^(cactive|csysack|csysreq)_(?:1|ddrc)$
+    export: true
+  - match: ^csysreq_(?:[2-9]|1[0-5])$
+    tie: '1'
+  - match: _(?:[2-9]|1[0-5])$
+    tie: '0'
+    dir: input
+  - match: _(?:[2-9]|1[0-5])$
+    open: true
+    dir: output
+  - match: ^ddrc_scan_
+    tie: '0'
+    dir: input
+  - match: ^ddrc_scan_
+    open: true
+  - match: ^sysc2ddrphy_\w+_icg_en$
+    tie: '1'
+  # ac_* / phy_dx_* 的 *_clk_gen 是 PHY 的时钟门控请求（为 1 停掉对应时钟），都接 0。
+  # 交付包修订 2 之前 phy_dx_* 三组是悬空的，现在两边的接法一致。
+  - match: ^sysc2ddrphy_(cid|io_ovrd|ret_en|ret_en_i|ret_en_n_i|(ac|phy_dx)_(ctlclk|rdclk|ddrclk)_gen)$
+    tie: '0'
+  - match: ^(h|apb2_|paddr|penable|pwdata$|pwrite|ddrc_p|ddrphy_|dfi_|sysc2ddrc|ddrc_intr|ddrc_ecc|ddrc_hpr|ddrc_lpr|ddrphy2sysc|mirror_dt|phyio_|qcsen|stat_ddrc|wr_credit|buser_1|ruser_1|arpoison_intr_1|awpoison_intr_1|raq_|waq_)
+    export: true
+  open:
+  - ddrphy_ac_atpg_so
+  - ddrphy_ck_atpg_so

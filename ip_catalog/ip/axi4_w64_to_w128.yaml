@@ -1,0 +1,108 @@
+name: axi4_w64_to_w128
+source: axi4_w64_to_w128.v
+shell: shells/axi4_w64_to_w128.v
+rtl: ../../soc_v2/rtl/axi4_w64_to_w128.v
+ports_fp: 76:2e9ed9f9f1bf
+params:
+  IN_ID_W: '4'
+  OUT_ID_W: '12'
+  IN_ADDR_W: '32'
+  OUT_ADDR_W: '40'
+interfaces:
+- name: m
+  proto: axi
+  profile: axi4
+  role: slave
+  sig:
+    awvalid: m_awvalid
+    awaddr: m_awaddr
+    awlen: m_awlen
+    awsize: m_awsize
+    awburst: m_awburst
+    awcache: m_awcache
+    awprot: m_awprot
+    awqos: m_awqos
+    awlock: m_awlock
+    awid: m_awid
+    awready: m_awready
+    wvalid: m_wvalid
+    wdata: m_wdata
+    wstrb: m_wstrb
+    wlast: m_wlast
+    wready: m_wready
+    bvalid: m_bvalid
+    bresp: m_bresp
+    bid: m_bid
+    bready: m_bready
+    arvalid: m_arvalid
+    araddr: m_araddr
+    arlen: m_arlen
+    arsize: m_arsize
+    arburst: m_arburst
+    arcache: m_arcache
+    arprot: m_arprot
+    arqos: m_arqos
+    arlock: m_arlock
+    arid: m_arid
+    arready: m_arready
+    rvalid: m_rvalid
+    rdata: m_rdata
+    rresp: m_rresp
+    rid: m_rid
+    rlast: m_rlast
+    rready: m_rready
+  clock: aclk
+  note: 窄侧（64b）：主机插在这里
+- name: s
+  proto: axi
+  profile: axi4
+  role: master
+  sig:
+    awvalid: s_awvalid
+    awaddr: s_awaddr
+    awlen: s_awlen
+    awsize: s_awsize
+    awburst: s_awburst
+    awcache: s_awcache
+    awprot: s_awprot
+    awqos: s_awqos
+    awlock: s_awlock
+    awid: s_awid
+    awready: s_awready
+    wvalid: s_wvalid
+    wdata: s_wdata
+    wstrb: s_wstrb
+    wlast: s_wlast
+    wready: s_wready
+    bvalid: s_bvalid
+    bresp: s_bresp
+    bid: s_bid
+    bready: s_bready
+    arvalid: s_arvalid
+    araddr: s_araddr
+    arlen: s_arlen
+    arsize: s_arsize
+    arburst: s_arburst
+    arcache: s_arcache
+    arprot: s_arprot
+    arqos: s_arqos
+    arlock: s_arlock
+    arid: s_arid
+    arready: s_arready
+    rvalid: s_rvalid
+    rdata: s_rdata
+    rresp: s_rresp
+    rid: s_rid
+    rlast: s_rlast
+    rready: s_rready
+  clock: aclk
+  note: 宽侧（128b）：接 DDR 控制器
+clocks:
+- port: aclk
+  domain: bus
+resets:
+- port: aresetn
+  pol: low
+  domain: bus
+title: AXI4 位宽转换 64b → 128b
+category: fabric

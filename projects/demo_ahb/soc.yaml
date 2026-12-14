@@ -1,0 +1,63 @@
+# 总线 demo（二）：AHB-Lite / 完整 AHB、多从译码、AHB -> APB 桥
+#
+#   外部 AXI4-Lite 主口 lit1 ──> axi4_ahb_bridge（AXI4 从 -> AHB-Lite 主）═══ AHB 总线 ═══╗
+#        u_timer0  AHB-Lite 从   @ 0x2010_0000（64KB）                          ║
+#        u_timer1  AHB-Lite 从   @ 0x2011_0000（64KB）                          ║
+#        u_ddrc_top.ahb  完整 AHB 从（HMASTER / HMASTLOCK / HSPLIT / HRESP[1:0]）
+#                                  @ 0x2020_0000（1MB）                          ║
+#        u_ahb2apb  AHB-Lite 从 -> APB4 主   @ 0x2030_0000 ──┬─> u_uart（APB2 信号集）
+#                                                          └─> u_apb4（APB4）
+#   外部完整 AHB 主口 ahbm ──> u_timer2（AHB-Lite 从）
+#
+# 覆盖的情况：
+#   #8  AXI4-Lite 主 -> AXI4 从直连：LEN=0 / SIZE / BURST / LAST=1 等按默认值补齐
+#   #13 AXI -> AHB 桥
+#   #14 AHB-Lite 多从 + 译码：片选、数据拍选择、HREADY 相与、读数据 / 响应选择
+#   #15 AHB-Lite 主 -> 完整 AHB 从：HMASTER / HMASTLOCK 接 0，HSPLIT 悬空
+#   #16 完整 AHB 主 -> AHB-Lite 从：HRESP 1 位补零到 2 位，HSPLIT 接 0
+#   #17 AHB -> APB 桥；APB4 主 -> APB2 / APB4 从
+project: demo_ahb
+title: AHB-Lite / 完整 AHB / AHB→APB demo
+top: soc_top
+
+sync_groups: [[core, bus, ddrc, ddrc_reg, ddrc_ahb, apb]]
+
+instances:
+  - {ip: soc_crg,             name: u_crg}
+  - {ip: axi4_ahb_bridge,     name: u_axi2ahb}
+  - {ip: ahb_lite_slave_example, name: u_timer0}
+  - {ip: ahb_lite_slave_example, name: u_timer1}
+  - {ip: ahb_lite_slave_example, name: u_timer2}
+  - {ip: ddrc_top,            name: u_ddrc_top, unused: [port_1]}    # 这个 demo 只用它的 AHB 口
+  - {ip: ahb_apb_bridge,      name: u_ahb2apb}
+  - {ip: apb_uart_lite,       name: u_uart}
+  - {ip: apb4_slave_example,  name: u_apb4}
+
+external:
+  - name: lit1                      # AXI4-Lite 主口，直接接到 AXI4 从口上
+    proto: axi
+    profile: axi4lite
+    role: master
+    clock: bus
+    params: {ADDR_W: 32, DATA_W: 64}
+    naming: {prefix: lit1_}
+  - name: ahbm                      # 完整 AHB 主口：HRESP 2 位、有 HSPLIT 输入
+    proto: ahb
+    profile: ahb
+    role: master
+    clock: ddrc_ahb
+    params: {ADDR_W: 32, DATA_W: 32}
+    naming: {prefix: ahbm_}
+    only: [haddr, htrans, hwrite, hsize, hburst, hprot, hwdata, hready, hrdata, hresp, hsplit]
+
+connections:
+  - {m: lit1, s: u_axi2ahb.s}                                       # AXI4-Lite 主 -> AXI4 从直连
+  - {m: u_axi2ahb.m, s: u_timer0.ahb,    base: 0x20100000, size: 0x10000}   # AHB-Lite 多从（每个 64KB）
+  - {m: u_axi2ahb.m, s: u_timer1.ahb,    base: 0x20110000, size: 0x10000}
+  - {m: u_axi2ahb.m, s: u_ddrc_top.ahb,   base: 0x20200000}         # AHB-Lite 主 -> 完整 AHB 从（窗口 1MB）
+  - {m: u_axi2ahb.m, s: u_ahb2apb.ahb,    base: 0x20300000}         # AHB -> APB 桥
+  - {m: ahbm, s: u_timer2.ahb}                                     # 完整 AHB 主 -> AHB-Lite 从
+  - {m: u_ahb2apb.apb, s: u_uart.apb,     base: 0x20300000}         # APB4 主 -> APB2 信号集
+  - {m: u_ahb2apb.apb, s: u_apb4.apb,     base: 0x20301000}         # APB4 <-> APB4
+
+# 三个定时器的中断没有写去向：工具会自动引到顶层引脚 timer0_irq / timer1_irq / timer2_irq

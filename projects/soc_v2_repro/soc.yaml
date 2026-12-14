@@ -1,0 +1,57 @@
+# soc_builder 的回归基准：结构上复现 soc_v2/deliver/soc_top_v2.v（10 个空壳 + soc_crg）。
+#
+# 生成的顶层与交付版逐端口一致（tests/test_regress.py）。交付包修订 2 之前，交付版有 8 处
+# 连线是空着的：xbar S1 的 AWLEN/ARLEN 没接到 APB 桥、S0 的 BID/RID 两端悬空；
+# 已按这里的规则（"两端都有就连"）修正。
+project: soc_v2_repro
+title: MCU SoC 顶层 V2（复现交付版）
+top: soc_top_v2
+note: |
+  时钟域约束与交付版相同：core / bus / ddrc / ddrc_reg / ddrc_ahb / apb 同频同相，只有 i2c 是自由时钟。
+  子模块全部是空壳；ddrc_top 的 1222 根连接在 rtl/include/ 里。
+
+# 这些时钟域同频同相，它们之间的总线连接不算跨时钟域
+sync_groups: [[core, bus, ddrc, ddrc_reg, ddrc_ahb, apb]]
+
+instances:
+  - {ip: soc_crg,          name: u_crg}                       # 时钟复位发生器：提供下面用到的时钟域
+  - {ip: ChipTop,          name: u_chiptop}                   # BOOM 子系统
+  - {ip: axi4_xbar_2x2,    name: u_xbar}                      # AXI4 交叉开关
+  - {ip: axi4_w64_to_w128, name: u_upsize}                    # 64b -> 128b
+  - {ip: axi4_apb_bridge,  name: u_apb_bridge}                # AXI4 -> APB3
+  - {ip: DW_apb_ssi,       name: u_dw_ssi}                    # SPI
+  - {ip: DW_apb_i2c,       name: u_dw_i2c}                    # I2C
+  - {ip: apb_uart_lite,    name: u_uart, pins: {uart_rxd: uart_1_rxd, uart_txd: uart_1_txd}}
+  - {ip: apb_gpio_lite,    name: u_gpio, params: {WIDTH: 32}}
+  # DDR 控制器 + PHY。它的 AHB 从口在交付版里原样引到顶层（haddr / hrdata_s1 ...），这里用 expose 复现
+  - {ip: ddrc_top,         name: u_ddrc_top, expose: [ahb]}
+
+# 调试 / DMA AXI4 主口：顶层引脚，只引出 23 根；旁带信号（AWBURST / AWCACHE / ...）按协议默认值补齐
+external:
+  - name: dbg
+    proto: axi
+    profile: axi4
+    role: master
+    clock: bus
+    params: {ADDR_W: 32, DATA_W: 64}
+    naming: {prefix: dbg_, style: compact}
+    only: [awvalid, awaddr, awlen, awsize, awready, wvalid, wdata, wstrb, wlast, wready,
+           bvalid, bresp, bready, arvalid, araddr, arlen, arsize, arready, rvalid, rdata,
+           rresp, rlast, rready]
+
+connections:
+  - {m: u_chiptop.axi4_mem_0, s: u_xbar.m0}
+  - {m: dbg,                   s: u_xbar.m1}
+  - {m: u_xbar.s0,             s: u_upsize.m}
+  - {m: u_xbar.s1,             s: u_apb_bridge.axi, window: {base: 0x10000000, size: 0x50000000}}
+  - {m: u_upsize.s,            s: u_ddrc_top.port_1}
+  - {m: u_apb_bridge.apb,      s: u_dw_ssi.apb,   base: 0x10040000}
+  - {m: u_apb_bridge.apb,      s: u_dw_i2c.apb,   base: 0x10050000}
+  - {m: u_apb_bridge.apb,      s: u_uart.apb,     base: 0x54000000}
+  - {m: u_apb_bridge.apb,      s: u_gpio.apb,     base: 0x10030000}
+
+irqs:
+  - {src: u_dw_ssi.irq, pin: irq_spi}
+  - {src: u_dw_i2c.irq, pin: irq_i2c}
+  - {src: u_uart.irq,   pin: irq_uart}
+  - {src: u_gpio.irq,   pin: irq_gpio}

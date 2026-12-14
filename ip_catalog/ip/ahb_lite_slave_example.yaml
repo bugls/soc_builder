@@ -1,0 +1,38 @@
+name: ahb_lite_slave_example
+title: AHB-Lite 从设备/定时器（示例）
+category: periph
+shell: shells/ahb_lite_slave_example.v
+ports_fp: 15:9d1f94984da5
+params:
+  ADDR_W: '32'
+interfaces:
+- name: ahb
+  proto: ahb
+  profile: ahb_lite
+  role: slave
+  clock: hclk
+  sig:
+    haddr: haddr
+    htrans: htrans
+    hwrite: hwrite
+    hsize: hsize
+    hburst: hburst
+    hprot: hprot
+    hsel: hsel
+    hready: hready
+    hwdata: hwdata
+    hrdata: hrdata
+    hreadyout: hreadyout
+    hresp: hresp
+clocks:
+- port: hclk
+  domain: ddrc_ahb
+resets:
+- port: hresetn
+  pol: low
+  domain: ddrc_ahb
+interrupts:
+- name: irq
+  sources:
+  - port: intr
+    level: high

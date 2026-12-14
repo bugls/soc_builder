@@ -1,0 +1,36 @@
+name: apb_uart_lite
+source: apb_uart_lite.v
+shell: shells/apb_uart_lite.v
+rtl: ../../soc_v2/rtl/apb_uart_lite.v
+ports_fp: 11:8f4dad200a97
+interfaces:
+- name: apb
+  proto: apb
+  profile: apb2
+  role: slave
+  sig:
+    psel: psel
+    penable: penable
+    pwrite: pwrite
+    paddr: paddr
+    pwdata: pwdata
+    prdata: prdata
+  clock: pclk
+clocks:
+- port: pclk
+  domain: apb
+resets:
+- port: presetn
+  pol: low
+  domain: apb
+title: UART（精简版，APB）
+category: periph
+interrupts:
+- name: irq
+  sources:
+  - port: irq
+    level: high
+pins:
+  export:
+    uart_rxd: uart_rxd
+    uart_txd: uart_txd

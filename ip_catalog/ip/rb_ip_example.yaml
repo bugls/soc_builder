@@ -1,0 +1,33 @@
+name: rb_ip_example
+shell: shells/rb_ip_example.v
+ports_fp: 10:44980fdffbd3
+interfaces:
+- name: rb_example
+  proto: user:rb_example
+  profile: custom
+  role: slave
+  sig:
+    cfg_en: cfg_en
+    cfg_mode: cfg_mode
+    cfg_thold: cfg_thold
+    sts_busy: sts_busy
+    sts_count: sts_count
+  clock: clk
+clocks:
+- port: clk
+  domain: apb
+resets:
+- port: rst_n
+  pol: low
+  domain: apb
+title: 示例功能 IP（寄存器在外面的寄存器块里）
+category: periph
+interrupts:
+- name: irq
+  sources:
+  - port: irq
+    level: high
+pins:
+  export:
+    pad_in: rb_pad_in
+    pad_out: rb_pad_out

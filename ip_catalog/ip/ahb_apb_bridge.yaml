@@ -1,0 +1,50 @@
+name: ahb_apb_bridge
+title: AHB-Lite 转 APB4 桥（示例）
+category: bridge
+shell: shells/ahb_apb_bridge.v
+ports_fp: 25:5e2433dec9d2
+interfaces:
+- name: apb
+  proto: apb
+  profile: apb4
+  role: master
+  clock: hclk
+  decode:
+    signal: paddr_hi
+    shift: 12
+  sig:
+    paddr: paddr
+    psel: psel
+    penable: penable
+    pwrite: pwrite
+    pwdata: pwdata
+    pprot: pprot
+    pstrb: pstrb
+    prdata: prdata
+    pready: pready
+    pslverr: pslverr
+- name: ahb
+  proto: ahb
+  profile: ahb_lite
+  role: slave
+  clock: hclk
+  sig:
+    haddr: haddr
+    htrans: htrans
+    hwrite: hwrite
+    hsize: hsize
+    hburst: hburst
+    hprot: hprot
+    hsel: hsel
+    hready: hready
+    hwdata: hwdata
+    hrdata: hrdata
+    hreadyout: hreadyout
+    hresp: hresp
+clocks:
+- port: hclk
+  domain: ddrc_ahb
+resets:
+- port: hresetn
+  pol: low
+  domain: ddrc_ahb

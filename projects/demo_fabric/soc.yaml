@@ -1,0 +1,64 @@
+# bus_fabric 集成 demo：总线 / 桥合并成一个模块后，在顶层就是一个实例。
+#
+#   cpu（外部 AXI4 主）─┐
+#   dbg（外部 AXI4 主）─┴─> u_fabric ─┬─ ddr ─> u_ddrc_top.port_1（AXI3）
+#                                     └─ apb ─> SPI / I2C / UART / GPIO
+#
+# 这个工程只验证集成：bus_fabric 的内部结构（互连 / 位宽转换 / 桥）对它外面的
+# 顶层和 GUI 都是黑盒，画布上是一个节点、4 个接口锚点。
+project: demo_fabric
+title: 合并总线模块（bus_fabric）集成 demo
+top: soc_top
+
+sync_groups: [[core, bus, ddrc, ddrc_reg, ddrc_ahb, apb]]
+
+instances:
+  - {ip: soc_crg,       name: u_crg}
+  - {ip: bus_fabric,    name: u_fabric}
+  - {ip: ddrc_top,      name: u_ddrc_top, unused: [ahb]}
+  - {ip: DW_apb_ssi,    name: u_dw_ssi}
+  - {ip: DW_apb_i2c,    name: u_dw_i2c}
+  - {ip: apb_uart_lite, name: u_uart, pins: {uart_rxd: uart_1_rxd, uart_txd: uart_1_txd}}
+  - {ip: apb_gpio_lite, name: u_gpio, params: {WIDTH: 32}}
+
+# 两个 AXI4 主口：CPU 和调试 / DMA，只用请求 + 握手信号，旁带按协议默认值补齐
+external:
+  - name: cpu
+    proto: axi
+    profile: axi4
+    role: master
+    clock: bus
+    params: {ADDR_W: 32, DATA_W: 64, ID_W: 4}
+    naming: {prefix: cpu_}
+    only: [awvalid, awaddr, awlen, awsize, awburst, awlock, awcache, awprot, awqos, awid, awready,
+           wvalid, wdata, wstrb, wlast, wready,
+           bvalid, bresp, bid, bready,
+           arvalid, araddr, arlen, arsize, arburst, arlock, arcache, arprot, arqos, arid, arready,
+           rvalid, rdata, rresp, rid, rlast, rready]
+  - name: dbg
+    proto: axi
+    profile: axi4
+    role: master
+    clock: bus
+    params: {ADDR_W: 32, DATA_W: 64, ID_W: 4}
+    naming: {prefix: dbg_}
+    only: [awvalid, awaddr, awlen, awsize, awburst, awlock, awcache, awprot, awqos, awid, awready,
+           wvalid, wdata, wstrb, wlast, wready,
+           bvalid, bresp, bid, bready,
+           arvalid, araddr, arlen, arsize, arburst, arlock, arcache, arprot, arqos, arid, arready,
+           rvalid, rdata, rresp, rid, rlast, rready]
+
+connections:
+  - {m: cpu, s: u_fabric.cpu}
+  - {m: dbg, s: u_fabric.dbg}
+  - {m: u_fabric.ddr, s: u_ddrc_top.port_1}
+  - {m: u_fabric.apb, s: u_dw_ssi.apb,   base: 0x10040000}
+  - {m: u_fabric.apb, s: u_dw_i2c.apb,   base: 0x10050000}
+  - {m: u_fabric.apb, s: u_uart.apb,     base: 0x54000000}
+  - {m: u_fabric.apb, s: u_gpio.apb,     base: 0x10030000}
+
+irqs:
+  - {src: u_dw_ssi.irq, pin: irq_spi}
+  - {src: u_dw_i2c.irq, pin: irq_i2c}
+  - {src: u_uart.irq,   pin: irq_uart}
+  - {src: u_gpio.irq,   pin: irq_gpio}

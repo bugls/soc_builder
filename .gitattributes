@@ -1,0 +1,2 @@
+# 文本文件一律按 LF 存、按 LF 取（生成的 Verilog / YAML 都要求 LF），二进制文件自动识别
+* text=auto eol=lf

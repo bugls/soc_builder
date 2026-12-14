@@ -1,0 +1,200 @@
+# protocols.yaml — 总线 / 接口协议库（soc_builder 的 IP 库自带的默认协议库）
+#
+# kind:
+#   bus     点对点：一主一从
+#   shared  一主多从：主端的请求信号广播给所有从设备；每个从设备一根译码片选；
+#           响应由引擎做选择后回主端
+#   user    自定义成组接口（例如寄存器块 RB 与 IP 之间的字段线），行为同 bus
+#
+# 信号字段:
+#   n      逻辑信号名
+#   d      方向（相对主端）: req 主->从；rsp 从->主；bus 总线级（由引擎的译码逻辑
+#          驱动，主端和从端都读）
+#   w      位宽表达式。大写名 = 版本档字段，其它名 = 接口参数（见 params）
+#   when   只有满足条件的版本档才有这个信号（对版本档字段的条件）
+#   opt    协议里本身是可选的信号（如 AXI 的 ID / CACHE / QOS），缺失不算版本差异；
+#          决定版本档的信号（PREADY / PPROT / HSPLIT ...）不标 opt，缺了会提示与版本档不符
+#   tie    只有接收端存在时接的默认值；"ones" = 全 1。没写 tie 又缺失 -> 报错
+#   adapt  两端位宽不同时允许的适配: lsb_slice 取低位；zero_ext 高位补 0
+#   narrow 低位切片会丢信息时的级别: warn / ok
+#   sel    (shared) 由译码产生，每个从设备一根
+#   mux    (shared) 每个从设备一根，由引擎选择后回主端
+#   ready  (shared) 每个从设备一根，由引擎相与后生成 bus 信号
+#
+# 字段名（版本档里的大写名）供位宽和 when 引用。
+
+# ============================================================================
+# AXI 族
+#   AXI3      AWLEN/ARLEN 4 位，AWLOCK/ARLOCK 2 位，有 WID（写数据交织），无 REGION
+#   AXI4      AWLEN/ARLEN 8 位，AWLOCK/ARLOCK 1 位，无 WID，有 REGION
+#   AXI4-Lite 只保留 ADDR/PROT/VALID/READY/DATA/STRB/RESP
+#   AXI5      在 AXI4 之上增加 ATOP/SNOOP/DOMAIN/BAR 等（建档，未进 demo）
+# ============================================================================
+axi:
+  title: AXI
+  kind: bus
+  params: {ID_W: 4, ADDR_W: 32, DATA_W: 32, USER_W: 1, ATOP_W: 5, SNOOP_W: 4}
+  profiles:
+    axi3:     {LEN: 4, LOCK: 2, WID: 1, REGION: 0, LITE: 0, ATOP: 0}
+    axi4:     {LEN: 8, LOCK: 1, WID: 0, REGION: 1, LITE: 0, ATOP: 0}
+    axi4lite: {LEN: 0, LOCK: 0, WID: 0, REGION: 0, LITE: 1, ATOP: 0}
+    axi5:     {LEN: 8, LOCK: 1, WID: 0, REGION: 1, LITE: 0, ATOP: 1}
+  # 判定"确实是一个 AXI 接口"用的核心握手信号
+  core: [awvalid, awready, wvalid, wready, bvalid, bready, arvalid, arready, rvalid, rready]
+  signals:
+    # ---- 写地址 ----
+    - {n: awid,     d: req, w: ID_W,   when: "!LITE", opt: true, tie: "0", adapt: [zero_ext]}
+    - {n: awaddr,   d: req, w: ADDR_W, adapt: [lsb_slice, zero_ext], narrow: warn}
+    - {n: awlen,    d: req, w: LEN,    when: "!LITE", tie: "0", adapt: [lsb_slice, zero_ext], narrow: warn}
+    - {n: awsize,   d: req, w: 3,      when: "!LITE", tie: "$clog2(DATA_W/8)"}
+    - {n: awburst,  d: req, w: 2,      when: "!LITE", tie: "2'b01"}
+    - {n: awlock,   d: req, w: LOCK,   when: "!LITE", tie: "0", adapt: [lsb_slice, zero_ext], narrow: warn}
+    - {n: awcache,  d: req, w: 4,      when: "!LITE", opt: true, tie: "0"}
+    - {n: awprot,   d: req, w: 3,      tie: "0"}
+    - {n: awqos,    d: req, w: 4,      when: "!LITE", opt: true, tie: "0"}
+    - {n: awregion, d: req, w: 4,      when: REGION,  opt: true, tie: "0"}
+    - {n: awuser,   d: req, w: USER_W, when: "!LITE", opt: true, tie: "0"}
+    - {n: awpoison, d: req, w: 1,      when: "!LITE", opt: true, tie: "0"}
+    - {n: awurgent, d: req, w: 1,      when: "!LITE", opt: true, tie: "0"}
+    - {n: awatop,   d: req, w: ATOP_W, when: ATOP,    opt: true, tie: "0"}
+    - {n: awsnoop,  d: req, w: SNOOP_W, when: ATOP,   opt: true, tie: "0"}
+    - {n: awdomain, d: req, w: 2,      when: ATOP,    opt: true, tie: "0"}
+    - {n: awbar,    d: req, w: 2,      when: ATOP,    opt: true, tie: "0"}
+    - {n: awvalid,  d: req, w: 1}
+    - {n: awready,  d: rsp, w: 1}
+    # ---- 写数据 ----
+    - {n: wid,      d: req, w: ID_W,   when: WID,     tie: "0"}
+    - {n: wdata,    d: req, w: DATA_W}
+    - {n: wstrb,    d: req, w: "DATA_W/8", tie: ones}
+    - {n: wlast,    d: req, w: 1,      when: "!LITE", tie: "1"}
+    - {n: wuser,    d: req, w: USER_W, when: "!LITE", opt: true, tie: "0"}
+    - {n: wvalid,   d: req, w: 1}
+    - {n: wready,   d: rsp, w: 1}
+    # ---- 写响应 ----
+    - {n: bid,      d: rsp, w: ID_W,   when: "!LITE", opt: true, tie: "0", adapt: [zero_ext]}
+    - {n: bresp,    d: rsp, w: 2}
+    - {n: buser,    d: rsp, w: USER_W, when: "!LITE", opt: true}
+    - {n: bvalid,   d: rsp, w: 1}
+    - {n: bready,   d: req, w: 1}
+    # ---- 读地址 ----
+    - {n: arid,     d: req, w: ID_W,   when: "!LITE", opt: true, tie: "0", adapt: [zero_ext]}
+    - {n: araddr,   d: req, w: ADDR_W, adapt: [lsb_slice, zero_ext], narrow: warn}
+    - {n: arlen,    d: req, w: LEN,    when: "!LITE", tie: "0", adapt: [lsb_slice, zero_ext], narrow: warn}
+    - {n: arsize,   d: req, w: 3,      when: "!LITE", tie: "$clog2(DATA_W/8)"}
+    - {n: arburst,  d: req, w: 2,      when: "!LITE", tie: "2'b01"}
+    - {n: arlock,   d: req, w: LOCK,   when: "!LITE", tie: "0", adapt: [lsb_slice, zero_ext], narrow: warn}
+    - {n: arcache,  d: req, w: 4,      when: "!LITE", opt: true, tie: "0"}
+    - {n: arprot,   d: req, w: 3,      tie: "0"}
+    - {n: arqos,    d: req, w: 4,      when: "!LITE", opt: true, tie: "0"}
+    - {n: arregion, d: req, w: 4,      when: REGION,  opt: true, tie: "0"}
+    - {n: aruser,   d: req, w: USER_W, when: "!LITE", opt: true, tie: "0"}
+    - {n: arpoison, d: req, w: 1,      when: "!LITE", opt: true, tie: "0"}
+    - {n: arurgent, d: req, w: 1,      when: "!LITE", opt: true, tie: "0"}
+    - {n: aratop,   d: req, w: ATOP_W, when: ATOP,    opt: true, tie: "0"}
+    - {n: arsnoop,  d: req, w: SNOOP_W, when: ATOP,   opt: true, tie: "0"}
+    - {n: ardomain, d: req, w: 2,      when: ATOP,    opt: true, tie: "0"}
+    - {n: arbar,    d: req, w: 2,      when: ATOP,    opt: true, tie: "0"}
+    - {n: arvalid,  d: req, w: 1}
+    - {n: arready,  d: rsp, w: 1}
+    # ---- 读数据 ----
+    - {n: rid,      d: rsp, w: ID_W,   when: "!LITE", opt: true, tie: "0", adapt: [zero_ext]}
+    - {n: rdata,    d: rsp, w: DATA_W}
+    - {n: rresp,    d: rsp, w: 2}
+    - {n: rlast,    d: rsp, w: 1,      when: "!LITE", tie: "1"}
+    - {n: ruser,    d: rsp, w: USER_W, when: "!LITE", opt: true}
+    - {n: rvalid,   d: rsp, w: 1}
+    - {n: rready,   d: req, w: 1}
+
+# ============================================================================
+# AHB 族
+#   AHB（完整，AMBA 2）  多主；HRESP 2 位（OKAY/ERROR/RETRY/SPLIT），有 HSPLIT、
+#                       HMASTER、HMASTLOCK
+#   AHB-Lite（AMBA 3）  单主；去掉 RETRY/SPLIT 响应（HRESP 1 位）、HSPLIT、
+#                       HMASTER、HMASTLOCK
+#   AHB5（AMBA 5）      增加 HWSTRB、HNONSEC、独占访问、User 信号
+#                       （建档，未进 demo；HRESP 编码待按规范核对）
+# ============================================================================
+ahb:
+  title: AHB
+  kind: shared
+  params: {ADDR_W: 32, DATA_W: 32, USER_W: 1}
+  profiles:
+    ahb:      {RESP: 2, SPLIT: 1, MSTR: 1, STRB: 0, USER: 0, SEC: 0, EXCL: 0}
+    ahb_lite: {RESP: 1, SPLIT: 0, MSTR: 0, STRB: 0, USER: 0, SEC: 0, EXCL: 0}
+    ahb5:     {RESP: 1, SPLIT: 0, MSTR: 1, STRB: 1, USER: 1, SEC: 1, EXCL: 1}
+  core: [haddr, htrans, hwdata, hrdata, hready]
+  signals:
+    # ---- 主 -> 从：地址/控制（所有从设备共用）----
+    - {n: haddr,     d: req, w: ADDR_W, adapt: [lsb_slice, zero_ext], narrow: warn}
+    - {n: htrans,    d: req, w: 2}
+    - {n: hwrite,    d: req, w: 1}
+    - {n: hsize,     d: req, w: 3}
+    - {n: hburst,    d: req, w: 3}
+    - {n: hprot,     d: req, w: 4, opt: true, tie: "0"}
+    - {n: hmastlock, d: req, w: 1, when: MSTR, tie: "0"}
+    - {n: hmaster,   d: req, w: 4, when: MSTR, tie: "0"}
+    - {n: hnonsec,   d: req, w: 1, when: SEC,  opt: true, tie: "0"}
+    - {n: hwstrb,    d: req, w: "DATA_W/8", when: STRB, opt: true, tie: ones}
+    - {n: hexcl,     d: req, w: 1, when: EXCL, opt: true, tie: "0"}
+    - {n: hauser,    d: req, w: USER_W, when: USER, opt: true, tie: "0"}
+    - {n: hwuser,    d: req, w: USER_W, when: USER, opt: true, tie: "0"}
+    - {n: hsel,      d: req, w: 1, sel: true}          # 从设备片选，由译码产生
+    - {n: hwdata,    d: req, w: DATA_W}
+    - {n: hready,    d: bus, w: 1}                     # 总线 HREADY，由引擎相与后回主/从
+    # ---- 从 -> 主：响应（每个从设备一根，由引擎选择）----
+    - {n: hreadyout, d: rsp, w: 1, ready: true}
+    - {n: hrdata,    d: rsp, w: DATA_W, mux: true}
+    - {n: hresp,     d: rsp, w: RESP, mux: true, adapt: [lsb_slice, zero_ext], narrow: warn}
+    - {n: hexokay,   d: rsp, w: 1, when: EXCL, opt: true}
+    - {n: hruser,    d: rsp, w: USER_W, when: USER, opt: true}
+    - {n: hsplit,    d: rsp, w: 16, when: SPLIT, tie: "0"}   # 从设备 -> 仲裁器的 split 完成
+
+# ============================================================================
+# APB 族
+#   APB2  PADDR/PSEL/PENABLE/PWRITE/PWDATA/PRDATA
+#   APB3  加 PREADY（等待）、PSLVERR（错误）
+#   APB4  加 PPROT（保护）、PSTRB（写选通）
+#   APB5  加 PWAKEUP（建档，未进 demo）
+# ============================================================================
+apb:
+  title: APB
+  kind: shared
+  params: {ADDR_W: 12, DATA_W: 32}
+  profiles:
+    apb2: {READY: 0, ERR: 0, PROT: 0, STRB: 0, WAKE: 0}
+    apb3: {READY: 1, ERR: 1, PROT: 0, STRB: 0, WAKE: 0}
+    apb4: {READY: 1, ERR: 1, PROT: 1, STRB: 1, WAKE: 0}
+    apb5: {READY: 1, ERR: 1, PROT: 1, STRB: 1, WAKE: 1}
+  core: [paddr, psel, penable, pwrite, pwdata, prdata]
+  signals:
+    # ---- 主 -> 从（所有从设备共用）----
+    - {n: paddr,   d: req, w: ADDR_W, adapt: [lsb_slice, zero_ext]}
+    - {n: psel,    d: req, w: 1, sel: true}            # 从设备片选 = 主端 psel & 地址命中
+    - {n: penable, d: req, w: 1}
+    - {n: pwrite,  d: req, w: 1}
+    - {n: pwdata,  d: req, w: DATA_W, adapt: [lsb_slice, zero_ext]}
+    - {n: pprot,   d: req, w: 3, when: PROT, tie: "0"}
+    - {n: pstrb,   d: req, w: "DATA_W/8", when: STRB, tie: ones}
+    - {n: pwakeup, d: req, w: 1, when: WAKE, opt: true, tie: "0"}
+    # ---- 从 -> 主（每个从设备一根，由引擎选择）----
+    - {n: prdata,  d: rsp, w: DATA_W, mux: true, adapt: [zero_ext]}
+    - {n: pready,  d: rsp, w: 1, when: READY, mux: true, tie: "1"}
+    - {n: pslverr, d: rsp, w: 1, when: ERR,   mux: true, tie: "0"}
+
+# ============================================================================
+# 自定义成组接口（user）
+#   每个条目是一张信号表；RB 和 IP 各自在 IP 描述里把端口映射到逻辑信号名上。
+#   `socgen import --bundle` 可以从空壳的端口前缀自动生成一个条目。
+# ============================================================================
+user:
+  # 示例：寄存器块 <-> 功能 IP 的字段线（RB 是主端，驱动 cfg_*；IP 回 sts_*）
+  rb_example:
+    title: 寄存器块字段接口（示例）
+    kind: user
+    params: {}
+    signals:
+      - {n: cfg_en,     d: req, w: 1}
+      - {n: cfg_mode,   d: req, w: 2}
+      - {n: cfg_thold,  d: req, w: 8}
+      - {n: sts_busy,   d: rsp, w: 1}
+      - {n: sts_count,  d: rsp, w: 8}

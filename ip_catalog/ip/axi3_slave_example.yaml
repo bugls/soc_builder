@@ -1,0 +1,61 @@
+name: axi3_slave_example
+title: AXI3 从设备（示例）
+category: periph
+shell: shells/axi3_slave_example.v
+ports_fp: 40:77197e3508d9
+params:
+  ADDR_W: '32'
+  DATA_W: '32'
+  ID_W: '4'
+interfaces:
+- name: s
+  proto: axi
+  profile: axi3
+  role: slave
+  clock: aclk
+  sig:
+    awid: s_awid
+    awaddr: s_awaddr
+    awlen: s_awlen
+    awsize: s_awsize
+    awburst: s_awburst
+    awlock: s_awlock
+    awcache: s_awcache
+    awprot: s_awprot
+    awqos: s_awqos
+    awvalid: s_awvalid
+    awready: s_awready
+    wdata: s_wdata
+    wstrb: s_wstrb
+    wid: s_wid
+    wlast: s_wlast
+    wvalid: s_wvalid
+    wready: s_wready
+    bid: s_bid
+    bresp: s_bresp
+    bvalid: s_bvalid
+    bready: s_bready
+    arid: s_arid
+    araddr: s_araddr
+    arlen: s_arlen
+    arsize: s_arsize
+    arburst: s_arburst
+    arlock: s_arlock
+    arcache: s_arcache
+    arprot: s_arprot
+    arqos: s_arqos
+    arvalid: s_arvalid
+    arready: s_arready
+    rid: s_rid
+    rdata: s_rdata
+    rresp: s_rresp
+    rlast: s_rlast
+    rvalid: s_rvalid
+    rready: s_rready
+clocks:
+- port: aclk
+  domain: bus
+resets:
+- port: aresetn
+  pol: low
+  domain: bus

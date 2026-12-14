@@ -1,0 +1,29 @@
+name: apb4_slave_example
+shell: shells/apb4_slave_example.v
+ports_fp: 12:94718e86f0d3
+interfaces:
+- name: apb
+  proto: apb
+  profile: apb4
+  role: slave
+  sig:
+    paddr: paddr
+    psel: psel
+    penable: penable
+    pwrite: pwrite
+    pwdata: pwdata
+    pprot: pprot
+    pstrb: pstrb
+    prdata: prdata
+    pready: pready
+    pslverr: pslverr
+  clock: pclk
+clocks:
+- port: pclk
+  domain: apb
+resets:
+- port: presetn
+  pol: low
+  domain: apb
+title: APB4 从设备（示例）
+category: periph

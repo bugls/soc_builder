@@ -1,0 +1,165 @@
+name: bus_fabric
+title: 总线子系统 bus_fabric（互连 + 位宽转换 + APB 桥）
+category: fabric
+shell: shells/bus_fabric.v
+rtl: rtl/bus_fabric.v
+ports_fp: 122:50ec6441efdc
+params:
+  ID_W: '4'
+  ADDR_W: '32'
+  DDR_BASE: 32'h8000_0000
+  APB_BASE: 32'h1000_0000
+  APB_LIMIT: 32'h5FFF_FFFF
+  OUT_ID_W: '12'
+  OUT_ADDR_W: '40'
+  ADDR_LO_W: '12'
+interfaces:
+- name: cpu
+  proto: axi
+  profile: axi4
+  role: slave
+  sig:
+    awvalid: cpu_awvalid
+    awaddr: cpu_awaddr
+    awlen: cpu_awlen
+    awsize: cpu_awsize
+    awburst: cpu_awburst
+    awlock: cpu_awlock
+    awcache: cpu_awcache
+    awprot: cpu_awprot
+    awqos: cpu_awqos
+    awid: cpu_awid
+    awready: cpu_awready
+    wvalid: cpu_wvalid
+    wdata: cpu_wdata
+    wstrb: cpu_wstrb
+    wlast: cpu_wlast
+    wready: cpu_wready
+    bvalid: cpu_bvalid
+    bresp: cpu_bresp
+    bid: cpu_bid
+    bready: cpu_bready
+    arvalid: cpu_arvalid
+    araddr: cpu_araddr
+    arlen: cpu_arlen
+    arsize: cpu_arsize
+    arburst: cpu_arburst
+    arlock: cpu_arlock
+    arcache: cpu_arcache
+    arprot: cpu_arprot
+    arqos: cpu_arqos
+    arid: cpu_arid
+    arready: cpu_arready
+    rvalid: cpu_rvalid
+    rdata: cpu_rdata
+    rresp: cpu_rresp
+    rid: cpu_rid
+    rlast: cpu_rlast
+    rready: cpu_rready
+- name: dbg
+  proto: axi
+  profile: axi4
+  role: slave
+  sig:
+    awvalid: dbg_awvalid
+    awaddr: dbg_awaddr
+    awlen: dbg_awlen
+    awsize: dbg_awsize
+    awburst: dbg_awburst
+    awlock: dbg_awlock
+    awcache: dbg_awcache
+    awprot: dbg_awprot
+    awqos: dbg_awqos
+    awid: dbg_awid
+    awready: dbg_awready
+    wvalid: dbg_wvalid
+    wdata: dbg_wdata
+    wstrb: dbg_wstrb
+    wlast: dbg_wlast
+    wready: dbg_wready
+    bvalid: dbg_bvalid
+    bresp: dbg_bresp
+    bid: dbg_bid
+    bready: dbg_bready
+    arvalid: dbg_arvalid
+    araddr: dbg_araddr
+    arlen: dbg_arlen
+    arsize: dbg_arsize
+    arburst: dbg_arburst
+    arlock: dbg_arlock
+    arcache: dbg_arcache
+    arprot: dbg_arprot
+    arqos: dbg_arqos
+    arid: dbg_arid
+    arready: dbg_arready
+    rvalid: dbg_rvalid
+    rdata: dbg_rdata
+    rresp: dbg_rresp
+    rid: dbg_rid
+    rlast: dbg_rlast
+    rready: dbg_rready
+- name: ddr
+  proto: axi
+  profile: axi3
+  role: master
+  sig:
+    awid: ddr_awid
+    awaddr: ddr_awaddr
+    awlen: ddr_awlen
+    awsize: ddr_awsize
+    awburst: ddr_awburst
+    awlock: ddr_awlock
+    awcache: ddr_awcache
+    awprot: ddr_awprot
+    awqos: ddr_awqos
+    awvalid: ddr_awvalid
+    awready: ddr_awready
+    wdata: ddr_wdata
+    wstrb: ddr_wstrb
+    wlast: ddr_wlast
+    wvalid: ddr_wvalid
+    wready: ddr_wready
+    bid: ddr_bid
+    bresp: ddr_bresp
+    bvalid: ddr_bvalid
+    bready: ddr_bready
+    arid: ddr_arid
+    araddr: ddr_araddr
+    arlen: ddr_arlen
+    arsize: ddr_arsize
+    arburst: ddr_arburst
+    arlock: ddr_arlock
+    arcache: ddr_arcache
+    arprot: ddr_arprot
+    arqos: ddr_arqos
+    arvalid: ddr_arvalid
+    arready: ddr_arready
+    rid: ddr_rid
+    rdata: ddr_rdata
+    rresp: ddr_rresp
+    rlast: ddr_rlast
+    rvalid: ddr_rvalid
+    rready: ddr_rready
+- name: apb
+  proto: apb
+  profile: apb3
+  role: master
+  decode:
+    signal: apb_paddr_hi
+    shift: 12
+  sig:
+    psel: apb_psel
+    penable: apb_penable
+    pwrite: apb_pwrite
+    paddr: apb_paddr
+    pwdata: apb_pwdata
+    prdata: apb_prdata
+    pready: apb_pready
+    pslverr: apb_pslverr
+clocks:
+- port: aclk
+  domain: bus
+resets:
+- port: aresetn
+  pol: low
+  domain: bus

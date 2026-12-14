@@ -1,0 +1,48 @@
+# 总线 demo（一）：AXI3 / AXI4 / AXI4-Lite 的版本组合
+#
+#   ChipTop（AXI4 主，64b）──┐ M0
+#   外部 AXI3 主口 dbg3 ─────┴─> xbar ── S0（0x8000_0000，256MB）──> AXI3 从设备 u_mem
+#                                   └─ S1（0x1000_0000，256MB）──> AXI4-Lite 从设备 u_lite0
+#   外部 AXI4-Lite 主口 lit0 ────────────────────────────────────> AXI4-Lite 从设备 u_lite1
+#
+# 覆盖的情况：
+#   #4  AXI3 主 -> AXI4 从：AWLEN 4 位补零到 8 位；AXI3 主口有 WID，AXI4 从口没有 -> 悬空
+#   #5  AXI4 主 -> AXI3 从：AWLEN 8 位取低 4 位（警告：burst 不得超过 16 拍）
+#   #6  AXI4 主 -> AXI4-Lite 从直连：ID / LEN / SIZE / BURST / LOCK / CACHE / QOS / LAST 全部悬空
+#   #7  AXI4-Lite <-> AXI4-Lite
+project: demo_axi
+title: AXI3 / AXI4 / AXI4-Lite 版本组合 demo
+top: soc_top
+
+sync_groups: [[core, bus]]
+
+instances:
+  - {ip: soc_crg,                  name: u_crg}
+  - {ip: ChipTop,                  name: u_chiptop}
+  - {ip: axi4_xbar_2x2,            name: u_xbar}
+  - {ip: axi3_slave_example,       name: u_mem,       params: {DATA_W: 64}}   # AXI3 从设备，放在"内存"窗口
+  - {ip: axi4lite_slave_example,   name: u_lite0,     params: {ADDR_W: 32, DATA_W: 64}}   # 挂在 xbar 的外设窗口
+  - {ip: axi4lite_slave_example,   name: u_lite1}     # 同一个 IP 的第二个实例（默认 16 位地址 / 32 位数据）
+
+external:
+  - name: dbg3                      # AXI3 主口：AWLEN 4 位、AWLOCK 2 位、有 WID
+    proto: axi
+    profile: axi3
+    role: master
+    clock: bus
+    params: {ADDR_W: 32, DATA_W: 64, ID_W: 4}
+    naming: {prefix: dbg3_}
+  - name: lit0                      # AXI4-Lite 主口：16 位地址 / 32 位数据
+    proto: axi
+    profile: axi4lite
+    role: master
+    clock: bus
+    params: {ADDR_W: 16, DATA_W: 32}
+    naming: {prefix: lit0_}
+
+connections:
+  - {m: u_chiptop.axi4_mem_0, s: u_xbar.m0}
+  - {m: dbg3,  s: u_xbar.m1}                                              # AXI3 主 -> AXI4 从
+  - {m: u_xbar.s0, s: u_mem.s,   window: {base: 0x80000000, size: 0x10000000}}
+  - {m: u_xbar.s1, s: u_lite0.axi, window: {base: 0x10000000, size: 0x10000000}}
+  - {m: lit0,  s: u_lite1.axi}                                            # AXI4-Lite <-> AXI4-Lite

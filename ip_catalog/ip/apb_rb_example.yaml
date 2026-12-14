@@ -1,0 +1,43 @@
+name: apb_rb_example
+shell: shells/apb_rb_example.v
+ports_fp: 16:f2d40e664f17
+interfaces:
+- name: apb
+  proto: apb
+  profile: apb3
+  role: slave
+  sig:
+    paddr: paddr
+    psel: psel
+    penable: penable
+    pwrite: pwrite
+    pwdata: pwdata
+    prdata: prdata
+    pready: pready
+    pslverr: pslverr
+  clock: pclk
+- name: rb_example
+  proto: user:rb_example
+  profile: custom
+  role: master
+  sig:
+    cfg_en: cfg_en
+    cfg_mode: cfg_mode
+    cfg_thold: cfg_thold
+    sts_busy: sts_busy
+    sts_count: sts_count
+  clock: pclk
+clocks:
+- port: pclk
+  domain: apb
+resets:
+- port: presetn
+  pol: low
+  domain: apb
+title: 示例寄存器块（APB3 从口 + 寄存器字段接口）
+category: rb
+interrupts:
+- name: irq
+  sources:
+  - port: intr
+    level: high

@@ -1,0 +1,45 @@
+# 总线 demo（三）：APB2 / APB3 / APB4 的版本组合 + 寄存器块（RB）
+#
+#   ChipTop（AXI4 主）──> xbar（M1 不用）── S0 ──> axi4_apb_bridge（AXI4 -> APB3）═══ APB ═══╗
+#        u_apb4  APB4 从（PPROT / PSTRB）                                     ║
+#        u_rb    APB3 从 = 示例寄存器块 ── rb_example（自定义成组接口）──> u_ip     ║
+#        u_i2c   APB2 信号集、8 位窄位宽                                      ║
+#        u_uart  APB2 信号集                                                  ║
+#
+# 覆盖的情况：
+#   #9  AXI -> APB 桥
+#   #10 APB3 主 -> APB2 从（PREADY=1、PSLVERR=0）
+#   #11 APB3 主 -> APB4 从（PPROT=0、PSTRB=全 1）
+#   #12 APB 窄位宽从口（8 位地址 / 8 位数据）
+#   #18 RB 成组接口：寄存器块与功能 IP 之间连一次，5 根字段线全部展开
+project: demo_apb_rb
+title: APB2 / APB3 / APB4 + 寄存器块 demo
+top: soc_top
+
+sync_groups: [[core, bus, apb, i2c]]
+
+instances:
+  - {ip: soc_crg,           name: u_crg}
+  - {ip: ChipTop,           name: u_chiptop}
+  - {ip: axi4_xbar_2x2,     name: u_xbar, unused: [m1, s1]}   # M1 / S1 不用：输入接无效值，输出悬空
+  - {ip: axi4_apb_bridge,   name: u_apb_bridge}
+  - {ip: apb4_slave_example, name: u_apb4}
+  - {ip: apb_rb_example,    name: u_rb}                    # 示例寄存器块
+  - {ip: rb_ip_example,     name: u_ip}                    # 示例功能 IP（寄存器在 u_rb 里）
+  - {ip: DW_apb_i2c,        name: u_dw_i2c}
+  - {ip: apb_uart_lite,     name: u_uart}
+
+connections:
+  - {m: u_chiptop.axi4_mem_0, s: u_xbar.m0}
+  - {m: u_xbar.s0, s: u_apb_bridge.axi, window: {base: 0x10000000, size: 0x10000000}}
+  - {m: u_apb_bridge.apb, s: u_apb4.apb,    base: 0x10000000}    # APB3 主 -> APB4 从
+  - {m: u_apb_bridge.apb, s: u_rb.apb,      base: 0x10001000}
+  - {m: u_apb_bridge.apb, s: u_dw_i2c.apb,  base: 0x10050000}    # APB3 主 -> APB2 从，8 位窄位宽
+  - {m: u_apb_bridge.apb, s: u_uart.apb}                            # 没给 base：自动接着上一段分配
+  - {m: u_rb.rb_example, s: u_ip.rb_example}                       # 寄存器块 <-> IP：自定义成组接口
+
+irqs:
+  - {src: u_rb.irq,      pin: rb_irq}
+  - {src: u_ip.irq,      pin: ip_irq}
+  - {src: u_dw_i2c.irq,  pin: irq_i2c}
+  - {src: u_uart.irq,    pin: irq_uart}

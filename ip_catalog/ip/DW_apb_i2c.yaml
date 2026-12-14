@@ -1,0 +1,87 @@
+name: DW_apb_i2c
+source: DW_apb_i2c.v
+shell: shells/DW_apb_i2c.v
+ports_fp: 40:8ea32db8ad35
+interfaces:
+- name: apb
+  proto: apb
+  profile: apb2
+  role: slave
+  sig:
+    psel: psel
+    penable: penable
+    pwrite: pwrite
+    paddr: paddr
+    pwdata: pwdata
+    prdata: prdata
+  clock: pclk
+clocks:
+- port: pclk
+  domain: apb
+- port: ic_clk
+  domain: i2c
+resets:
+- port: presetn
+  pol: low
+  domain: apb
+- port: ic_rst_n
+  pol: low
+  domain: i2c
+title: I2C 控制器（APB，8 位数据/地址）
+category: periph
+interrupts:
+- name: irq
+  sources:
+  - port: ic_start_det_intr
+    level: high
+  - port: ic_stop_det_intr
+    level: high
+  - port: ic_activity_intr
+    level: high
+  - port: ic_rx_done_intr
+    level: high
+  - port: ic_tx_abrt_intr
+    level: high
+  - port: ic_rd_req_intr
+    level: high
+  - port: ic_tx_empty_intr
+    level: high
+  - port: ic_tx_over_intr
+    level: high
+  - port: ic_rx_full_intr
+    level: high
+  - port: ic_rx_over_intr
+    level: high
+  - port: ic_rx_under_intr
+    level: high
+  - port: ic_gen_call_intr
+    level: high
+pins:
+  export:
+    ic_clk_in_a: i2c_scl
+    ic_data_in_a: i2c_sda
+  net:
+  - ic_clk_oe
+  - ic_data_oe
+  open:
+  - ic_current_src_en
+  - ic_en
+  - debug_s_gen
+  - debug_p_gen
+  - debug_data
+  - debug_addr
+  - debug_rd
+  - debug_wr
+  - debug_hs
+  - debug_master_act
+  - debug_slave_act
+  - debug_addr_10bit
+  - debug_mst_cstate
+  - debug_slv_cstate
+glue:
+  file: glue/dw_apb_i2c.pad.vh
+  pins:
+  - name: i2c_scl
+    dir: inout
+  - name: i2c_sda
+    dir: inout

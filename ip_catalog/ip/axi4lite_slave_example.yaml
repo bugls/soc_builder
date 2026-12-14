@@ -1,0 +1,41 @@
+name: axi4lite_slave_example
+title: AXI4-Lite 从设备（示例）
+category: periph
+shell: shells/axi4lite_slave_example.v
+ports_fp: 21:a7d3137b198c
+params:
+  ADDR_W: '16'
+  DATA_W: '32'
+interfaces:
+- name: axi
+  proto: axi
+  profile: axi4lite
+  role: slave
+  clock: aclk
+  sig:
+    awaddr: awaddr
+    awprot: awprot
+    awvalid: awvalid
+    awready: awready
+    wdata: wdata
+    wstrb: wstrb
+    wvalid: wvalid
+    wready: wready
+    bresp: bresp
+    bvalid: bvalid
+    bready: bready
+    araddr: araddr
+    arprot: arprot
+    arvalid: arvalid
+    arready: arready
+    rdata: rdata
+    rresp: rresp
+    rvalid: rvalid
+    rready: rready
+clocks:
+- port: aclk
+  domain: bus
+resets:
+- port: aresetn
+  pol: low
+  domain: bus

@@ -1,0 +1,54 @@
+name: soc_crg
+source: soc_crg.v
+shell: shells/soc_crg.v
+ports_fp: 23:9600ab3cfab6
+clocks: []
+resets: []
+title: 时钟复位发生器（参考实现见 soc_v2/deliver/ref/soc_crg_rtl.v）
+category: clock
+domains:
+- name: core
+  clk: clk_core
+  rst: rst_core_n
+  pol: low
+- name: bus
+  clk: clk_bus
+  rst: rst_bus_n
+  pol: low
+- name: ddrc
+  clk: clk_ddrc
+  rst: rst_ddrc_n
+  pol: low
+- name: ddrc_reg
+  clk: clk_ddrc_reg
+  rst: rst_ddrc_reg_n
+  pol: low
+- name: ddrc_ahb
+  clk: clk_ddrc_ahb
+  rst: rst_ddrc_ahb_n
+  pol: low
+- name: phy
+  clk: clk_phy
+  rst: rst_phy_n
+  pol: low
+- name: phy_reg
+  clk: clk_phy_reg
+  rst: rst_phy_reg_n
+  pol: low
+- name: apb
+  clk: clk_apb
+  rst: rst_apb_n
+  pol: low
+- name: i2c
+  clk: clk_i2c
+  rst: rst_i2c_n
+  pol: low
+- name: osc
+  clk: clk_osc
+pins:
+  export:
+    clk_ref: clk_ref
+    por_n: por_n
+    ext_rst_n: ext_rst_n
+  open:
+  - clk_locked

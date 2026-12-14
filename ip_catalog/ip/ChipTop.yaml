@@ -1,0 +1,77 @@
+name: ChipTop
+source: ChipTop.v
+shell: shells/ChipTop.v
+ports_fp: 55:93ea5a20f927
+interfaces:
+- name: axi4_mem_0
+  proto: axi
+  profile: axi4
+  role: master
+  sig:
+    awready: axi4_mem_0_bits_aw_ready
+    wready: axi4_mem_0_bits_w_ready
+    bvalid: axi4_mem_0_bits_b_valid
+    bid: axi4_mem_0_bits_b_bits_id
+    bresp: axi4_mem_0_bits_b_bits_resp
+    arready: axi4_mem_0_bits_ar_ready
+    rvalid: axi4_mem_0_bits_r_valid
+    rid: axi4_mem_0_bits_r_bits_id
+    rdata: axi4_mem_0_bits_r_bits_data
+    rresp: axi4_mem_0_bits_r_bits_resp
+    rlast: axi4_mem_0_bits_r_bits_last
+    awvalid: axi4_mem_0_bits_aw_valid
+    awid: axi4_mem_0_bits_aw_bits_id
+    awaddr: axi4_mem_0_bits_aw_bits_addr
+    awlen: axi4_mem_0_bits_aw_bits_len
+    awsize: axi4_mem_0_bits_aw_bits_size
+    awburst: axi4_mem_0_bits_aw_bits_burst
+    awlock: axi4_mem_0_bits_aw_bits_lock
+    awcache: axi4_mem_0_bits_aw_bits_cache
+    awprot: axi4_mem_0_bits_aw_bits_prot
+    awqos: axi4_mem_0_bits_aw_bits_qos
+    wvalid: axi4_mem_0_bits_w_valid
+    wdata: axi4_mem_0_bits_w_bits_data
+    wstrb: axi4_mem_0_bits_w_bits_strb
+    wlast: axi4_mem_0_bits_w_bits_last
+    bready: axi4_mem_0_bits_b_ready
+    arvalid: axi4_mem_0_bits_ar_valid
+    arid: axi4_mem_0_bits_ar_bits_id
+    araddr: axi4_mem_0_bits_ar_bits_addr
+    arlen: axi4_mem_0_bits_ar_bits_len
+    arsize: axi4_mem_0_bits_ar_bits_size
+    arburst: axi4_mem_0_bits_ar_bits_burst
+    arlock: axi4_mem_0_bits_ar_bits_lock
+    arcache: axi4_mem_0_bits_ar_bits_cache
+    arprot: axi4_mem_0_bits_ar_bits_prot
+    arqos: axi4_mem_0_bits_ar_bits_qos
+    rready: axi4_mem_0_bits_r_ready
+  clock: clock_clock
+clocks:
+- port: clock_clock
+  domain: core
+resets:
+- port: reset
+  pol: high
+  domain: core
+title: BOOM 处理器子系统（Chipyard ChipTop）
+category: cpu
+pins:
+  export:
+    custom_boot: custom_boot
+    jtag_TCK: jtag_TCK
+    jtag_TMS: jtag_TMS
+    jtag_TDI: jtag_TDI
+    jtag_TDO: jtag_TDO
+    uart_0_rxd: uart_0_rxd
+    uart_0_txd: uart_0_txd
+    serial_tl_clock: serial_tl_clock
+    serial_tl_bits_in_ready: serial_tl_bits_in_ready
+    serial_tl_bits_out_valid: serial_tl_bits_out_valid
+    serial_tl_bits_out_bits: serial_tl_bits_out_bits
+  tie:
+    serial_tl_bits_in_valid: 1'b0
+    serial_tl_bits_in_bits: 32'b0
+    serial_tl_bits_out_ready: 1'b1
+  open:
+  - axi4_mem_0_clock
+  - axi4_mem_0_reset

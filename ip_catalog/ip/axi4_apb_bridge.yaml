@@ -1,0 +1,61 @@
+name: axi4_apb_bridge
+shell: shells/axi4_apb_bridge.v
+rtl: ../../soc_v2/rtl/axi4_apb_bridge.v
+ports_fp: 32:ab5d5efb000d
+params:
+  ADDR_LO_W: '12'
+interfaces:
+- name: axi
+  proto: axi
+  profile: axi4
+  role: slave
+  sig:
+    awvalid: aw_valid
+    awaddr: aw_addr
+    awlen: aw_len
+    awready: aw_ready
+    wvalid: w_valid
+    wdata: w_data
+    wstrb: w_strb
+    wlast: w_last
+    wready: w_ready
+    bvalid: b_valid
+    bresp: b_resp
+    bready: b_ready
+    arvalid: ar_valid
+    araddr: ar_addr
+    arlen: ar_len
+    arready: ar_ready
+    rvalid: r_valid
+    rdata: r_data
+    rresp: r_resp
+    rlast: r_last
+    rready: r_ready
+  clock: aclk
+  note: 单拍子集：没有 ID / SIZE / BURST / LOCK / CACHE / QOS
+- name: apb
+  proto: apb
+  profile: apb3
+  role: master
+  sig:
+    psel: psel
+    penable: penable
+    pwrite: pwrite
+    paddr: paddr
+    pwdata: pwdata
+    prdata: prdata
+    pready: pready
+    pslverr: pslverr
+  clock: aclk
+  decode:
+    signal: paddr_hi
+    shift: 12
+clocks:
+- port: aclk
+  domain: apb
+resets:
+- port: aresetn
+  pol: low
+  domain: apb
+title: AXI4 转 APB3 桥（单拍）
+category: bridge

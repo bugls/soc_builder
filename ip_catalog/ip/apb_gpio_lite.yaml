@@ -1,0 +1,45 @@
+name: apb_gpio_lite
+source: apb_gpio_lite.v
+shell: shells/apb_gpio_lite.v
+rtl: ../../soc_v2/rtl/apb_gpio_lite.v
+ports_fp: 12:fe62c99c018d
+params:
+  WIDTH: '32'
+interfaces:
+- name: apb
+  proto: apb
+  profile: apb2
+  role: slave
+  sig:
+    psel: psel
+    penable: penable
+    pwrite: pwrite
+    paddr: paddr
+    pwdata: pwdata
+    prdata: prdata
+  clock: pclk
+clocks:
+- port: pclk
+  domain: apb
+resets:
+- port: presetn
+  pol: low
+  domain: apb
+title: GPIO（APB）
+category: periph
+interrupts:
+- name: irq
+  sources:
+  - port: irq
+    level: high
+pins:
+  net:
+  - gpio_in
+  - gpio_out
+  - gpio_oe
+glue:
+  file: glue/apb_gpio_lite.pad.vh
+  pins:
+  - name: gpio
+    dir: inout
+    width: WIDTH

@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.pyc
+
+# 前端依赖：本地装（cd gui && npm install）。
+# 编译产物 gui/dist/ 要进库：运行 GUI 只需要它，不需要 Node。
+gui/node_modules/
+
+# 生成结果（python -m socgen build / check 的输出）
+out/
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
