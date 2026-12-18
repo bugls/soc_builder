@@ -1,0 +1,40 @@
+name: rb_demo
+title: 寄存器块（RB_CTL）
+category: rb
+source: rb_demo.v
+shell: shells/rb_demo.v
+interfaces:
+- name: apb
+  proto: apb
+  profile: apb3
+  role: slave
+  sig:
+    psel: psel
+    penable: penable
+    pwrite: pwrite
+    paddr: paddr
+    pwdata: pwdata
+    prdata: prdata
+    pready: pready
+    pslverr: pslverr
+  clock: pclk
+clocks:
+- port: pclk
+  domain: apb
+resets:
+- port: presetn
+  pol: low
+  domain: apb
+interrupts:
+- name: irq
+  sources:
+  - port: intr
+    level: high
+# 寄存器读写值：按信号线连到小 IP / GLUE（一般同名相连）
+signals:
+- cfg_en
+- cfg_mode
+- cfg_thold
+- cfg_irq_en
+- sts_busy
+- sts_count

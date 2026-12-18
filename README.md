@@ -6,6 +6,7 @@
 - **引擎**：Python 3.12（标准库 + PyYAML + pyslang），`validate → build → check`
 - **GUI**：本地网页（React + React Flow），`python -m socgen gui` 一条命令打开，只监听 127.0.0.1
 - **总线**：AXI3 / AXI4 / AXI4-Lite、AHB / AHB-Lite、APB2 / APB3 / APB4，外加自定义成组接口（寄存器块）
+- **多视图**：总线之外，时钟复位 / RB_CTL / DFT / 中断 / 维测 / IO 各是一个视角，画的是同一份顶层的不同部分连线
 
 ---
 
@@ -24,7 +25,10 @@ python -m socgen gui projects/demo_axi/soc.yaml           # 浏览器打开 http
 python -m socgen gui --port 8800 --no-browser             # 指定端口 / 不自动开浏览器
 
 # 测试
-python -m unittest discover -s tests                      # 93 个测试，约 30 秒
+python -m unittest discover -s tests                      # 153 个测试，约 30 秒（3 个回归测试要 soc_v2/deliver 在场才跑）
+
+# 输入件模板：所有 IP + 芯片顶层的填空表（分类 / 连线留空给你填）
+python -m socgen template projects/demo_views/soc.yaml    # -> docs/输入件模板.md
 ```
 
 生成物在 `out/<工程名>/`：
@@ -46,20 +50,22 @@ python -m unittest discover -s tests                      # 93 个测试，约 3
 soc_builder/
 ├─ ip_catalog/                IP 库
 │  ├─ protocols.yaml          三族总线 + 版本档 + 自定义成组接口
-│  ├─ shells/*.v              空壳：10 个真实 IP + 8 个标明"示例"的空壳
+│  ├─ shells/*.v              空壳：25 个（10 个交付版真实 IP 接口、bus_fabric、8 个标明"示例"的总线空壳、6 个多视图用的空壳）
 │  └─ ip/*.yaml               每个 IP 一份描述（端口表、接口、引脚去向）
 ├─ socgen/                    引擎
-│  ├─ cli.py                  import | catalog | validate | build | check | gui
+│  ├─ cli.py                  import | catalog | validate | build | check | gui | template
 │  ├─ vparse.py               Verilog 端口 / 参数解析
 │  ├─ catalog.py              协议库、IP 库，接口与版本识别
 │  ├─ design.py               设计描述的数据模型和规则检查
 │  ├─ plan.py                 成组连接的展开（核心）
 │  ├─ emit.py                 生成顶层 / flist / 文档
 │  ├─ elab.py                 pyslang 详细化
+│  ├─ template.py             输入件模板（docs/输入件模板.md）
 │  └─ specdoc.py view.py server.py   GUI 后端：带注释读写 YAML、画布数据、本地 HTTP
-├─ projects/                  4 个示例工程（各有一份 soc.yaml）
+├─ projects/                  6 个示例工程（各有一份 soc.yaml）
 ├─ gui/                       前端源码（Vite + React + React Flow）；gui/dist/ 是编译产物
 ├─ tests/                     单元测试、回归比对、AHB 译码的时序模型
+├─ docs/                      多视图需求分析、变更说明、输入件模板、截图
 └─ out/                       生成结果
 ```
 
@@ -167,10 +173,39 @@ IP 的接口保存的是**显式映射**，版本档只用来给默认值和差�
 
 ### 3.5 时钟、复位、中断、寄存器块
 
-- **时钟 / 复位**：时钟域由提供时钟的 IP 给出（示例里是 `soc_crg`）；每个时钟端口绑定一个域，复位自动配对，极性不符自动取反。`sync_groups` 里列出的域同频同相，它们之间的连接不算跨时钟域；跨组的连接给 `CONN_CDC` 警告，确认有意的写 `async: true`。
+- **时钟 / 复位**：时钟域由提供时钟的 IP 给出（示例里是 `soc_crg`）；每个时钟端口、复位端口各绑一个域（复位不写就用 IP 描述里的默认域；GUI 里选域名时时钟和复位一起绑），极性不符自动取反。`sync_groups` 里列出的域同频同相，它们之间的连接不算跨时钟域；跨组的连接给 `CONN_CDC` 警告，确认有意的写 `async: true`。
 - **中断**：IP 的多根中断线归并成一个逻辑中断；在设计描述的 `irqs:` 里写到哪个顶层引脚，不写就自动引到顶层并自动命名。
 - **寄存器块（RB）**：做成"自定义成组接口"——`protocols.yaml` 的 `user:` 段声明一张信号表，寄存器块和 IP 各自映射端口，连接方式和总线相同。库里带一对示例（`apb_rb_example` ↔ `rb_ip_example`，标明示例）。按命名习惯自动识别 RB 接口已记为待办（第 7 节）。
 - **外部引脚组（external）**：顶层上的一组引脚合起来充当一个主口或从口，不需要额外的 IP。引脚名 = 前缀 + 信号名。
+
+### 3.6 多视图：同一个顶层的几个视角
+
+SOC 的连线很密，一张图画不下。这里的做法是：**总线之外的那些连线，按用途分成几个视角**——每个视角画的是同一份 `soc_top.v` 的一部分连线，全部视角合起来才是完整的连线；`soc.yaml` 里也只有一份数据，不是几份图。
+
+| 视图 | 中心 | 画什么 | 怎么连 |
+|---|---|---|---|
+| 总线 | 各 IP | 总线成组连接（原有） | 拖锚点 |
+| 时钟复位 `crg` | 提供时钟的 IP（`soc_crg`） | 左边：进 CRG 的顶层引脚（参考时钟 / 上电复位 / 外部复位）；中间：CRG 的域和直出到顶层的时钟；右边：各 IP 的 clk / rst（可以绑域，也可以直接用顶层引脚） | 拖线，或右侧下拉选域 / 填顶层引脚 |
+| RB_CTL `rb` | 寄存器块（`rb_ctl`，可以有多个） | 寄存器块的 cfg / sts 信号接到哪些 IP、GLUE | 同名自动连，非同名拖线（`rb_conns`） |
+| DFT `dft` | `dft_ctrl` | `dft_` 开头的扫描 / 测试控制信号接到哪些 IP、哪些来自顶层，扫描链怎么串 | 同上（`dft_conns`） |
+| CPU 中断 `irq` | 中断源 → CPU | 中断来自哪个 IP、号是多少、送给哪个 CPU | 右侧改 `num` / `cpu` |
+| 维测 `dbg` | 观测点 → 顶层 | 想拿出来看的信号（CPU 的 pc / lr、时钟观测这类）按分组引到顶层引脚，单独成一个视图 | `dbg:` 条目，右侧改引脚名 / 分组 |
+| IO `io` | 伪 IO 模块 `u_io` | 小 IP 的对外端口（uart txd/rxd…）经 IO 送到顶层 PAD | `io:` 条目 |
+
+几条规则：
+
+- **端点**统一写成 `实例.端口` 或 `top:引脚名`，`from` 是驱动侧、`to` 是接收侧（两端写反了也能连，按端口方向判断）。方向不符报 `SIG_DIR`，位宽不符报 `SIG_WIDTH`。
+- **一个接收端只能接一根线**（`SIG_CONFLICT`）；一个驱动端可以**扇出**到多个接收端，它们共用同一根网络——已经引到顶层引脚的输出（包括 IP 描述里导出的）也能再扇出。
+- **同名自动连**：hub（寄存器块、DFT 控制器）上还没连的信号端口，如果在别的 IP 上能找到唯一一个同名、方向相反、也没连的端口，就自动连上（视图里是虚线，标"同名"）；`rb_conns` / `dft_conns` 里显式写了的优先，自动项不会抢。双向端口和两个同类 hub 之间不自动连。
+- **跨时钟域**：信号级连接两端不在同一个同步组时报 `SIG_CDC`（和总线连接一样）；直接用顶层引脚当时钟的实例不参与判断。
+- **时钟复位**：`instances` 里的 `clocks` / `resets` 除了写域（`clk: core`），也可以写 `top:引脚名`——表示这个 IP 的时钟/复位直接来自顶层，不经过 CRG（引脚自动开在顶层，方向是输入，按原极性直连）。绑域时极性不符自动取反。视图里若某个 IP 的时钟域和复位域不是同一个域，那一行标黄提醒。
+- **时钟复位成组**：CRG 视图里一行就是一对 `clk / rst`（同一个域按声明顺序一对一配；只有时钟没有复位的，比如 `ddrc_top` 的 `osc_clk`，单独一行并注明「无复位」；进 CRG 的顶层引脚也成组，如 `clk_ref / por_n`）。绑域时一对一起绑（画布上从时钟域拖到那一行，或右侧选域名），拖顶层引脚时按引脚名只绑对应那根（`_n` / `rst` 归复位）。只绑了一半的行会标黄提示「时钟复位只绑了一半」。
+- **输入件模板**：`python -m socgen template <soc.yaml>` 生成 `docs/输入件模板.md`——第 0 节是分类词表 / 成组约定 / 连线写法 / 提示词示例，第 1 节是芯片顶层引脚按类归堆（时钟 / 复位 / DFT / 维测 / IO PAD / 外部接口 / 普通导出），第 2 节是 IP 库全部 IP 的端口表（接口、时钟复位成组、中断、引脚、信号，大端口按前缀压成 `DDR_DQ[0..71]`）。每张表最后两列「要填：分类」「要填：连到哪」留空，你填完或口述给我，我改 `soc.yaml` / IP yaml。
+- **IP 侧的 `signals:`**：`ip/*.yaml` 里的键，列出"按信号线一根一根连"的端口（不是成组接口）。这些端口默认不导出到顶层、也不接常量，在信号视图里显示成待连；这样"所有端口都有去向"的检查照样通过。
+- **伪 IO 模块**：不用手写。`io:` 里每条给出 `{pad, src}`（PAD 引脚名、IP 的哪个端口），plan 会生成一个 `soc_io` 模块（`rtl/modules/soc_io.v`，进 flist）：PAD 侧声明为 `inout` 并引到顶层，core 侧方向与小 IP 相反、位宽相同，模块里把两头接通（单向 `assign`、双向 `tran`）。模块里 core 侧的端口名是"实例名_端口名"，两路 UART 的 `txd` 不会撞；模块名 / 实例名可用 `io_module` / `io_instance` 改（默认 `soc_io` / `u_io`），不能和顶层或某个 IP 的模块重名。
+- **视图里的顶层引脚**：不是方块，是一支箭头标签（进来 / 出去 / PAD 颜色不同），每个引脚一个节点；布局按列排，一列太高（IP 多）自动折成两列。
+- **维测 / 时钟直出**：`dbg:` 条目有三种接法（视图里写在行上）：还没连的接一根新线到引脚；指向的信号本来就导出到顶层引脚的，**复用**那根引脚；已经连成内部网络的（比如 `u_crg.clk_core`），从那根网络**扇出**到引脚（`assign pin = net`），不动原来的连接。同一个端口不能写两条维测；维测挂在输入端口上会提醒 `DBG_DIR`（引出来的是顶层输入引脚，观测不到东西）。
+- **诊断码**：`SPEC_RB` / `SPEC_DFT` / `SPEC_DBG` / `SPEC_IO` / `IRQ_NUM_DUP` / `SIG_TOP` / `SIG_CONFLICT` / `SIG_DIR` / `SIG_WIDTH` / `SIG_CDC` / `DBG_CONFLICT` / `DBG_DIR` / `IO_CONFLICT` / `RB_GROUP`。
 
 ---
 
@@ -214,6 +249,24 @@ connections:                       # 一条 = 一组成组连接
 
 irqs:
   - {src: u_rb.irq, pin: rb_irq}   # 不写 pin = 自动命名
+  # num: 3, cpu: u_chiptop         # 中断号 / 送给哪个 CPU（只给中断视图用，可不写）
+
+# —— 多视图（都是可选的，不写就没有这些连线）——
+# instances 里的 clocks / resets 也可以直接写顶层引脚：
+#   - {ip: glue_sys, name: u_glue, clocks: {clk: top:clk_glue}, resets: {rst_n: top:rst_glue_n}}
+
+rb_groups:                         # RB 信号分组（只影响视图里的标签和分组，不改连线）
+  - {name: cfg, signals: [cfg_en, cfg_mode, cfg_thold, cfg_irq_en]}
+rb_conns:                          # RB 信号连接：寄存器块 <-> IP，或一端是顶层引脚
+  - {from: u_rb.cfg_irq_en, to: top:rb_cfg_irq_en, group: cfg}
+dft_conns:                         # DFT 信号连接（同上，一端可以是 top:）
+  - {from: top:scan_clk, to: u_dft.scan_clk}
+dbg:                               # 维测：IP 的输出端口直接引到顶层引脚（pin 不写 = 自动起名）
+  - {src: u_glue.pc_obs, pin: dbg_pc, group: cpu}
+io:                                # IO：IP 的对外端口，经伪 IO 模块的 PAD 引到顶层
+  - {group: uart, pad: pad_uart_txd, src: u_uart.uart_txd}
+# io_module: soc_io                # 伪 IO 模块名（默认 soc_io，不能和顶层 / IP 的模块重名）
+# io_instance: u_io                # 伪 IO 实例名（默认 u_io）
 ```
 
 **注释会保留**：用 GUI 改完再保存，文件开头的说明和每一项的注释都还在（注释跟着"内容"走，一项挪了位置注释照样跟着）。手写文件第一次经 GUI 保存时，对齐用的空格会被规范掉，`0x10000` 会写成 `0x00010000`。
@@ -237,7 +290,12 @@ python -m socgen gui [soc.yaml] [--port 8765] [--no-browser] [--catalog DIR]
   - **多选连接**：先点选若干个从口（APB / AHB），再点一下主口，一次全连上；Esc 取消点选。
   - **跨族**：拖不过去，提示"…中间需要一个桥 IP"。
   - **标签**：连线上写协议、版本差异（`AXI4 → AXI3 ⚠`）、地址或窗口；有警告是黄色，有错误是红色虚线并画成 ✕。
-- **右：大纲 / 属性 / 地址表**（三个页签）。
+- **中：画布上的视图切换**（页签栏右边一排小页签）：**总线 ｜ 时钟复位 ｜ RB_CTL ｜ DFT ｜ 中断 ｜ 维测 ｜ IO**。总线是原来的画布；其余六个是 3.6 节的信号视图，同一份 `soc.yaml` 的不同部分连线：
+  - 每个视角以中心 IP 为骨架（时钟复位看 `soc_crg`，RB_CTL 看寄存器块，DFT 看 `dft_ctrl`，中断看 CPU，维测 / IO 看顶层引脚），别的 IP 只列出和这个视角有关的端口，一行一根信号；没连上的行标黄，连上了是绿色，**同名自动连**的行是蓝色并注明"同名"。顶层引脚画成箭头标签（进来的、出去的、PAD 三种颜色）。
+  - **拖线**：从一行右边的圆点拖到另一行左边的圆点（驱动 → 接收），松手就写进 `rb_conns` / `dft_conns` / `signals` 等对应的地方；时钟复位视图里是从 CRG 的域拖到某个 IP 的 `clk / rst` 行，一对一起绑。
+  - **点选**一行或一根线，右侧"属性"里改：时钟复位（选域 / 填顶层引脚名）、中断（改中断号、送给哪个 CPU）、维测（改引脚名、分组）、信号线（改分组）；维测 / 信号线 / 顶层引脚下面还有**添加**表单——下拉里只列还能接的端口，不用手敲名字。寄存器块、DFT 上还没连的端口会标出来，下拉里直接选。
+  - **Delete** 在哪个视图就删哪个视图里的东西（删一行维测 / IO 条目 / 一根信号线 / 一对时钟绑定），不会误删别的视图里的节点；空白处点一下取消选择。
+- **右：大纲 / 属性 / 地址表**（三个页签；信号视图里只有"属性"一个页签）。
   - **大纲**：端口、实例（展开看接口和连接状态）、连接三组树；点一行就定位到画布上对应的节点或连线（右侧停在大纲页，方便连着点）。
   - **属性**：在画布上选中对象时自动切过来。没选中是工程设置（同步组、中断）；选中实例是名字、参数、时钟域、每个接口待连接 / 不用 / 引到顶层、引脚别名；选中连线是这条连接（基地址、地址窗口、跨时钟域、默认值）和**逐信号差异表**。
   - **地址表**：共享总线（APB / AHB）上每个从设备一行（从设备、总线、基地址、大小）；点一行选中那条连接。
@@ -247,7 +305,7 @@ python -m socgen gui [soc.yaml] [--port 8765] [--no-browser] [--catalog DIR]
   - **顶层引脚**：顶层引脚表（名称、方向、位宽），可搜索。
   - **命令行**（像 Vivado 的 Tcl Console）：上面是回显，下面输入命令，↑↓ 翻历史。可用：`validate` / `build` / `check`（或中文 校验 / 生成 / 检查）、`layout` 自动布局、`fit` 适应窗口、`open <路径>`、`save`、`new`、`undo`、`theme dark|light`、`clear`、`diag` / `out` / `pins`、`help`。从菜单或按钮做的操作也会记一条等价的命令行。
 - **底部状态栏**：当前文件路径（未保存时标出）、错误 / 警告数、控制台收起时的"展开控制台"。
-- **快捷键**：Ctrl+O 聚焦路径框、Ctrl+S 保存、Ctrl+Z 撤销、Delete 删除选中的节点或连线、Ctrl+滚动缩放画布。
+- **快捷键**：Ctrl+O 聚焦路径框、Ctrl+S 保存、Ctrl+Z 撤销、Delete 删除选中的节点 / 连线 / 信号行、Esc 取消选择、滚轮缩放画布、拖动平移。
 - **主题**：浅色是 Vivado 那种灰白工具风，深色整套跟着变；切换按钮在工具条最右边，选择记在浏览器里，下次打开还是这个主题。
 
 设计描述是唯一的"真相"：画布上的每个动作都是改 `soc.yaml` 的数据，再交给后端校验；GUI 生成和命令行生成是同一套引擎，结果逐字节一致。后端只监听 127.0.0.1，写操作要求带自定义请求头。
@@ -263,10 +321,13 @@ python -m socgen gui [soc.yaml] [--port 8765] [--no-browser] [--catalog DIR]
 | `demo_ahb` | AHB-Lite 多从译码、AHB-Lite ↔ AHB、AHB → APB 桥、完整 AHB 主口 |
 | `demo_apb_rb` | APB2 / APB3 / APB4 组合、窄位宽从口、寄存器块成组接口 |
 | `demo_fabric` | **总线/桥合并成一个大模块**（`bus_fabric`）：顶层里是一个实例、4 个接口锚点 |
+| `demo_views` | **多视图示例**（顶层 `soc_top_views`）：CRG 的几个时钟域 + 两个 IP 直接用顶层引脚当时钟；寄存器块 `rb_ctl`（6 组 cfg / sts 信号）↔ 系统粘合逻辑 `glue_sys`；DFT 控制器分发扫描信号并串一条扫描链；5 个 CPU 中断带中断号；7 个维测观测点；UART / SPI / I2C 的引脚经伪 IO 模块 `u_io` 到 PAD |
 
-五个工程 `check` 都是 **0 错误 0 警告**。
+六个工程 `check` 都是 **RESULT: CHECK_OK，详细化 0 错误 0 警告**。校验阶段的版本差异警告（`CONN_NARROW` / `CONN_LITE` / `CONN_RETRY`，都是示例里故意覆盖的"两端版本不一致"）不算在内：`soc_v2_repro` 2 条、`demo_axi` 3 条、`demo_ahb` 2 条、`demo_views` 2 条（和 `soc_v2_repro` 同一处：位宽转换器 8 位的 `awlen` / `arlen` 接到 DDR 控制器 AXI3 式从口的 4 位 LEN），另两个工程没有。
 
-- **单元测试**（`tests/`，93 个）：解析器；接口与版本识别；上表每对版本的展开结果；跨族直连、AXI 扇出、跨时钟域、地址重叠等负例；AHB 译码的时序模型；GUI 后端；回归。
+- **单元测试**（`tests/`，153 个）：解析器；接口与版本识别；上表每对版本的展开结果；跨族直连、AXI 扇出、跨时钟域、地址重叠等负例；AHB 译码的时序模型；多视图（时钟绑定、信号连线、扇出冲突、同名自动连、维测三种接法、伪 IO 模块、中断号、输入件模板）；GUI 后端；回归。
+- **多视图截图**：`docs/screenshots_demo_views/`（总线 / 时钟复位 / 时钟复位放大 / RB_CTL / DFT / 中断 / 维测 / IO，共 8 张，Vivado 风格布局）。
+- **连线总表**：每个工程生成 `reports/conn.csv`——总线、信号级连接（RB / DFT）、维测、IO、中断都在一张表里，每行是"驱动 → 接收"，可以拿它逐行核对生成的顶层。
 - **回归**：`soc_v2_repro` 生成的顶层与交付版做结构比对（`tests/compare_top.py`）：1643 个实例端口、149 个顶层引脚（名字、方向、位宽）**完全一致，0 差异**。交付包修订 2（2026-12-11）之前有 8 处差异——交付版把互连 S1 的 `awlen`/`arlen` 空着、APB 桥的 `aw_len`/`ar_len` 接在没有驱动的线上，位宽转换器的 `m_bid`/`m_rid` 和互连 S0 的 `bid`/`rid` 两端都空着；交付版已按这里生成的接法修正（第 8 节）。
 - **AHB 译码时序**：`tests/test_ahb.py` 里有一个生成的粘合逻辑的小仿真器，对 80 次随机背靠背读（等待拍数 0/2/1/3、未映射地址、两条总线同时跑）核对读数据和周期数，并自检"如果用组合选择会出错"。**没有跑真实的 Verilog 仿真器**（主机上没有，要跑得用 VM；已确定暂不做）。
 
@@ -278,6 +339,9 @@ python -m socgen gui [soc.yaml] [--port 8765] [--no-browser] [--catalog DIR]
 - AXI4-Stream / ACE / CHI、由寄存器表生成 RB、IP-XACT 导出、VM 上一键编译仿真、交付包打包：未做。
 - 画布在很密的时候连线标签可能压到节点上，拖动节点或放大即可。
 - GUI 的地址只存在 `soc.yaml` 里，节点在画布上的位置不保存。
+- 信号视图的布局是自动算的（按列排，一列太高折两列），节点不能拖动；IP 很多时一屏放不下，用适应窗口 / 缩放。
+- 伪 IO 模块只是一根根接通（`assign` / `tran`），不做电平转换、上下拉、驱动方向控制这些 IO 单元该有的东西；真要 pad 环就把它当成一个 IP 库里的真实模块来用。
+- "同名自动连"只认完全同名的端口；寄存器块那套命名规则的自动识别仍然在待办里（见下）。
 
 **待办（已定，未做）**
 

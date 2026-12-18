@@ -1,0 +1,50 @@
+name: rb_ctl
+title: 系统控制寄存器块（RB_CTL）
+category: rb
+source: rb_ctl.v
+shell: shells/rb_ctl.v
+interfaces:
+- name: apb
+  proto: apb
+  profile: apb3
+  role: slave
+  sig:
+    psel: psel
+    penable: penable
+    pwrite: pwrite
+    paddr: paddr
+    pwdata: pwdata
+    prdata: prdata
+    pready: pready
+    pslverr: pslverr
+  clock: pclk
+clocks:
+- port: pclk
+  domain: apb
+resets:
+- port: presetn
+  pol: low
+  domain: apb
+interrupts:
+- name: irq
+  sources:
+  - port: intr
+    level: high
+# 配置字段（cfg_*）输出给粘合逻辑，状态（sts_*）读回来；cfg_dbg_en 直接出到顶层引脚
+# 扫描端口（dft_scan_*）归 DFT 视图，由 DFT 控制器串成扫描链
+signals:
+- cfg_uart_en
+- cfg_uart_baud
+- cfg_spi_en
+- cfg_spi_mode
+- cfg_i2c_en
+- cfg_i2c_div
+- cfg_gpio_en
+- cfg_dbg_en
+- cfg_boot_mode
+- sts_glue_idle
+- sts_pinmux_err
+- dft_scan_en
+- dft_scan_mode
+- dft_scan_in
+- dft_scan_out

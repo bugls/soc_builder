@@ -101,7 +101,62 @@ def header_comment(design, plan: Plan) -> list:
         for dom in doms:
             out.append(f"//     {dom['name']:<10s} 时钟 {dom['clk']:<14s} 复位 {(dom['rst'] or '无复位'):<16s}"
                        f" 同步组 {dom['group']}")
+    if plan.siglinks:
+        out += ["//", "//   信号级连接（RB_CTL / DFT 视图）："]
+        for s in plan.siglinks:
+            a, b = plan.sig_ends(s)                   # 驱动 -> 接收（不看书写的先后）
+            out.append(f"//     {s['section'].upper():<4s} {a}  ->  {b}"
+                       f"{'    （同名自动匹配）' if s['auto'] else ''}")
+    if plan.dbgrows:
+        out += ["//", "//   维测信号（直接引到顶层引脚）："]
+        for w in plan.dbgrows:
+            out.append(f"//     {w['src']}  ->  {w['pin']}" + (f"    [{w['group']}]" if w["group"] else ""))
+    if plan.iorows:
+        out += ["//", f"//   IO 视图：经 IO 模块 {design.io_instance}（{design.io_module}）送到顶层 PAD："]
+        for w in plan.iorows:
+            out.append(f"//     {w['src']}  ->  {design.io_instance}  ->  {w['pad']}"
+                       + (f"    [{w['group']}]" if w["group"] else ""))
     return out
+
+
+def pseudo_text(plan: Plan, p: dict) -> list:
+    """伪模块实例（IO 模块）的文本。"""
+    out = ["  // " + "=" * 75,
+           f"  // {p['title']}（伪模块，端口按 soc.yaml 的 io 条目生成）    {p['instance']}    （{p['module']}）",
+           "  // " + "=" * 75, f"  {p['module']} {p['instance']} ("]
+    pw = max(len(x["name"]) for x in p["ports"])
+    n = len(p["ports"])
+    for k, x in enumerate(p["ports"]):
+        out.append(f"    .{x['name']:<{pw}s} ( {x['conn']} ){',' if k != n - 1 else ''}")
+    out.append("  );")
+    return out
+
+
+def pseudo_module_text(plan: Plan, p: dict) -> str:
+    """伪模块的文件：PAD 侧端口 inout，核心侧端口方向与小 IP 相反，里面把两头接通。
+    真实设计里这个模块换成 IO pad cell / IO 复用逻辑，端口契约不变。"""
+    L = [f"// {p['module']}.v — {p['title']}（由 soc_builder 生成，不要手改）。",
+         "// PAD 侧端口是 inout，直接送到顶层引脚；核心侧端口和小 IP 的端口相连。",
+         "// 现在只是把两头接通（单向的用 assign，双向的用 tran）；真实设计里换成 IO pad cell / IO 复用逻辑。",
+         "`timescale 1ps/1ps", "", f"module {p['module']} ("]
+    ports = p["ports"]
+    w = max(len(x["name"]) for x in ports)
+    for k, x in enumerate(ports):
+        rng = f"[{x['width'] - 1}:0] " if x["width"] and x["width"] > 1 else ""
+        L.append(f"  {x['dir']:<6s} {rng}{x['name']:<{w}s}{',' if k != len(ports) - 1 else ''}")
+    L += [");", ""]
+    for x in ports:
+        pad = x.get("pad")
+        if not pad:
+            continue
+        if x["dir"] == "input":                  # 小 IP 的输出 -> IO 模块的输入 -> PAD
+            L.append(f"  assign {pad} = {x['name']};")
+        elif x["dir"] == "output":               # PAD -> IO 模块的输出 -> 小 IP 的输入
+            L.append(f"  assign {x['name']} = {pad};")
+        else:                                    # 双向：PAD 和核心侧直接接通（双向开关 tran）
+            L.append(f"  tran ({pad}, {x['name']});")
+    L += ["", "endmodule", ""]
+    return "\n".join(L)
 
 
 def instance_text(design, inst, plan: Plan) -> list:
@@ -194,6 +249,8 @@ def top_text(design, plan: Plan) -> str:
                   f'  `include "{fname}"', ""]
         else:
             L += instance_text(d, inst, plan) + [""]
+    for p in plan.pseudo:
+        L += pseudo_text(plan, p) + [""]
     L += ["endmodule", ""]
     return "\n".join(L)
 
@@ -261,15 +318,46 @@ def wiring_doc(design, plan: Plan) -> str:
         for dom in doms:
             L.append(f"| {dom['name']} | {dom['clk']} | {dom['rst'] or '无'} | {dom['pol']} | {dom['group']} | "
                      f"{dom['inst']} |")
+    if plan.siglinks:
+        L += ["", "## 信号级连接（RB_CTL / DFT）", "", "| 视图 | 驱动 | 接收 | 网络 | 分组 | 来源 |",
+              "|---|---|---|---|---|---|"]
+        for s in plan.siglinks:
+            a, b = plan.sig_ends(s)
+            L.append(f"| {s['section'].upper()} | `{a}` | `{b}` | `{s['net']}` | {s['group']} | "
+                     f"{'同名自动' if s['auto'] else '显式'} |")
+    if plan.dbgrows:
+        L += ["", "## 维测信号", "", "| 信号 | 顶层引脚 | 分组 | 位宽 |", "|---|---|---|---|"]
+        for w in plan.dbgrows:
+            L.append(f"| `{w['src']}` | `{w['pin']}` | {w['group']} | {w['width']} |")
+    if plan.iorows:
+        L += ["", f"## IO 视图（经 {design.io_instance} / {design.io_module}）", "",
+              "| 信号 | 核心侧网络 | 顶层 PAD | 分组 | 位宽 |", "|---|---|---|---|---|"]
+        for w in plan.iorows:
+            L.append(f"| `{w['src']}` | `{w['core']}` | `{w['pad']}` | {w['group']} | {w['width']} |")
+    if d.irqs:
+        L += ["", "## 中断", "", "| 来源 | 顶层引脚 | 编号 | CPU |", "|---|---|---|---|"]
+        for w in d.irqs:
+            L.append(f"| `{w.src}` | `{w.pin or '自动'}` | {'' if w.num is None else w.num} | {w.cpu or ''} |")
     return "\n".join(L) + "\n"
 
 
 def conn_csv(plan: Plan) -> str:
+    """连线的机器可读版本：总线连接逐信号一行；信号级连接（RB / DFT）、维测、IO 各自接在后面。"""
     buf = io.StringIO()
     wr = csv.writer(buf, lineterminator="\n")
     wr.writerow(["conn", "signal", "m_port", "s_port", "m_width", "s_width", "action", "note"])
     for r in plan.rows:
         wr.writerow([r.conn, r.signal, r.m_port, r.s_port, r.m_w, r.s_w, r.action, r.note])
+    for s in plan.siglinks:
+        a, b = plan.sig_ends(s)
+        wr.writerow([s["section"].upper(), s["net"], a, b, "", "",
+                     "same_name" if s["auto"] else "direct", s["group"] or s["note"]])
+    for w in plan.dbgrows:
+        wr.writerow(["DBG", w["pin"], w["src"], "top:" + w["pin"], w["width"], w["width"],
+                     w.get("mode", "direct"), w["group"] or w["note"]])
+    for w in plan.iorows:
+        wr.writerow(["IO", w["core"], w["src"], f"{plan.d.io_instance}.{w['port']}", w["width"], w["width"],
+                     "pad " + w["pad"], w["group"] or w["note"]])
     return buf.getvalue()
 
 
@@ -282,7 +370,7 @@ def used_ips(design) -> list:
     return out
 
 
-def flist_text(design, real: bool) -> str:
+def flist_text(design, real: bool, plan: Plan | None = None) -> str:
     """编译列表。real=True 时，IP 描述里登记了真实 RTL 的用真实 RTL，其余仍用空壳。"""
     name = "flist_rtl.f" if real else "flist_shells.f"
     L = [f"// {name} — {design.title}（由 soc_builder 生成）",
@@ -300,6 +388,8 @@ def flist_text(design, real: bool) -> str:
                 missing.append(ip.name)
     if real:
         L.insert(4, "// 仍用空壳的 IP（描述里没有登记真实 RTL）：" + (", ".join(missing) or "无"))
+    for p in plan.pseudo if plan is not None else []:
+        L.append(f"rtl/modules/{p['module']}.v   // IO 模块（伪模块空壳）")
     return "\n".join(L) + "\n"
 
 
@@ -320,9 +410,11 @@ def write_outputs(design, plan: Plan, outdir) -> list:
     (out / "rtl" / "modules").mkdir(parents=True, exist_ok=True)
     for ip in used_ips(design):
         shutil.copyfile(design.cat.dir / ip.shell, out / "rtl" / "modules" / f"{ip.name}.v")
-    files.append(_w(out / "flist_shells.f", flist_text(design, False)))
+    for p in plan.pseudo:
+        files.append(_w(out / "rtl" / "modules" / f"{p['module']}.v", pseudo_module_text(plan, p)))
+    files.append(_w(out / "flist_shells.f", flist_text(design, False, plan)))
     if any(ip.rtl for ip in used_ips(design)):
-        files.append(_w(out / "flist_rtl.f", flist_text(design, True)))
+        files.append(_w(out / "flist_rtl.f", flist_text(design, True, plan)))
     files.append(_w(out / "sw" / "addr_map.h", addr_map_header(design, plan)))
     files.append(_w(out / "docs" / "addr_map.md", addr_map_text(design, plan)))
     files.append(_w(out / "docs" / "wiring.md", wiring_doc(design, plan)))

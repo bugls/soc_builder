@@ -12,10 +12,12 @@ import re
 
 import yaml
 
-FLOW_KEYS = ("instances", "connections", "external", "irqs")     # 这些键下每一项一行
+FLOW_KEYS = ("instances", "connections", "external", "irqs",
+             "rb_groups", "rb_conns", "dft_conns", "dbg", "io")   # 这些键下每一项一行
 LINE_LIST_KEYS = ("sync_groups",)                                 # 每一项是一个短的列表
 HEX_KEYS = {"base", "size"}                                       # 这些键下的整数写成十六进制
-_ORDER = ["project", "top", "title", "note", "sync_groups", "instances", "external", "connections", "irqs", "gui"]
+_ORDER = ["project", "top", "title", "note", "sync_groups", "instances", "external", "connections", "irqs",
+          "rb_groups", "rb_conns", "dft_conns", "dbg", "io", "io_module", "io_instance", "gui"]
 
 
 class HexInt(int):

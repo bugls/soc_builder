@@ -105,6 +105,11 @@ class Plan:
         self.glue_pin: dict = {}      # (实例名, 粘合逻辑引脚名) -> 顶层引脚名
         self.ext_drv: dict = {}       # 外部引脚组的顶层引脚名 -> [(驱动表达式, 说明)]
         self.selr: dict = {}          # 从口引用 -> AHB 数据拍选择寄存器
+        self.siglinks: list = []      # RB / DFT 信号级连接（文档 / GUI 用）
+        self.dbgrows: list = []       # 维测信号
+        self.iorows: list = []        # IO 条目
+        self.pseudo: list = []        # 伪模块实例（IO 模块）：{module, instance, ports, title}
+        self.io_ports: set = set()    # 被 IO 视图接管的 (实例名, 端口名)：不再走 pins.export
         self._used = set()
         self._dev_seen = set()
         self._build()
@@ -157,12 +162,14 @@ class Plan:
     def _build(self):
         self._used = ({i.name.lower() for i in self.d.insts} | {n.lower() for n in self.d.externals}
                       | {k.lower() for k in VERILOG_KEYWORDS} | {self.d.top.lower()})
+        self.io_ports = {tuple(p.src.split(".", 1)) for p in self.d.io}
         self._domains()
         self._clk_rst()
         self._plan_pins()
         self._connections()
         self._irqs()
         self._exports()
+        self._view_links()
         self._ext_pins()
         self._complete()
         self._final_pins()
@@ -183,11 +190,21 @@ class Plan:
             if inst.ip is None:
                 continue
             for c in inst.ip.clocks:
-                dom = inst.clk_bind.get(c["port"])
+                port, dom = c["port"], inst.clk_bind.get(c["port"])
+                pin = inst.top_pin(dom)
+                if pin:                              # 时钟直接来自顶层引脚（不经过时钟发生器）
+                    self.claim_pin(pin, "input", 1, f"{inst.name}.{port}")
+                    self.conn[(inst.name, port)] = pin
+                    continue
                 if dom in self.dom_net:
                     self.conn[(inst.name, c["port"])] = self.dom_net[dom][0]
             for r in inst.ip.resets:
                 port, dom = r["port"], inst.rst_bind.get(r["port"])
+                pin = inst.top_pin(dom)
+                if pin:                              # 复位直接来自顶层引脚：按引脚原极性直连，不取反
+                    self.claim_pin(pin, "input", 1, f"{inst.name}.{port}")
+                    self.conn[(inst.name, port)] = pin
+                    continue
                 if dom not in self.dom_net:
                     continue
                 net = self.dom_net[dom][1]
@@ -231,11 +248,15 @@ class Plan:
                 continue
             for port, disp in inst.ip.dispositions().items():
                 if disp["kind"] == "export" and port not in inst.pin_alias:
+                    if (inst.name, port) in self.io_ports:
+                        continue
                     defaults.setdefault(disp["pin"], []).append((inst.name, port))
         for inst in d.insts:
             if inst.ip is None:
                 continue
             for port, disp in inst.ip.dispositions().items():
+                if (inst.name, port) in self.io_ports:      # 归 IO 视图：PAD 才是顶层引脚
+                    continue
                 k = disp["kind"]
                 if k == "export":
                     if port in inst.pin_alias:
@@ -262,6 +283,8 @@ class Plan:
                 continue
             for x in inst.expose:
                 for lg, port in inst.ip.iface(x).sig.items():
+                    if (inst.name, port) in self.io_ports:
+                        continue
                     pin = str(inst.pin_alias.get(port, port))
                     self.export_pin[(inst.name, port)] = pin
                     if not is_ident(pin):
@@ -1026,6 +1049,358 @@ class Plan:
             return
         self.glue.append((f"粘合逻辑：{inst.name}（{g['file']}）", [ln for ln in body.split("\n")]))
 
+    # ---- 其余视图的连线：RB / DFT 信号级连接、维测、IO ----
+    def _ep(self, ref: str):
+        """信号端点 -> {"kind": "inst", ...} / {"kind": "top", "pin": ...}。"""
+        if ref.startswith("top:"):
+            return {"kind": "top", "pin": ref[4:]}
+        inst_name, port = ref.split(".", 1)
+        inst = self.d.instances.get(inst_name)
+        if inst is None or inst.ip is None:
+            return None
+        return {"kind": "inst", "inst": inst, "port": port, "dir": inst.port_dir(port),
+                "w": inst.width(port)}
+
+    def _claim_top(self, pin: str, direction: str, width, src: str):
+        """新开一个顶层引脚，并把名字登记下来：后面再分配网络名时不会和它撞名。"""
+        self.claim_pin(pin, direction, width, src)
+        self._used.add(pin.lower())
+
+    def _port_domain(self, inst, port: str):
+        """信号级连接查跨时钟域用：端口所在实例的时钟域。这个实例的时钟口都绑在同一个域时才算数；
+        没有时钟口、绑到顶层引脚（top:...，不知道和谁同频）、或者几个时钟口分属不同的域，都算不知道（None）。"""
+        doms = {inst.clk_bind.get(c["port"]) for c in inst.ip.clocks}
+        return next(iter(doms)) if len(doms) == 1 and None not in doms else None
+
+    def _link(self, a: str, b: str, section: str, group: str = "", note: str = "", auto: bool = False):
+        """一根信号线：a -> b（a 驱动，b 接收；top:<引脚> 表示顶层引脚）。"""
+        ea, eb = self._ep(a), self._ep(b)
+        if ea is None or eb is None:
+            return
+        tag = section.upper()
+        if ea["kind"] == "top" and eb["kind"] == "top":
+            self.diags.error("SIG_TOP", f"{tag} 连接 {a} -> {b}: 两端都是顶层引脚")
+            return
+        if ea["kind"] == "top" or eb["kind"] == "top":       # 实例 <-> 顶层引脚
+            e = eb if ea["kind"] == "top" else ea
+            top = ea if ea["kind"] == "top" else eb
+            key, pin = (e["inst"].name, e["port"]), top["pin"]
+            net = self.conn.get(key)
+            if net is not None and e["dir"] != "output":
+                self.diags.error("SIG_CONFLICT", f"{tag} 连接 {a} -> {b}: {e['inst'].name}.{e['port']} "
+                                 f"已经连到别处（{net or '悬空'}），不能再接顶层引脚", inst=e["inst"].name, port=e["port"])
+                return
+            if not is_ident(pin):
+                self.diags.error("PIN_NAME", f"顶层引脚名 {pin!r} 不是合法标识符", pin=pin)
+                return
+            if e["dir"] == "output":                        # IP 输出 -> 顶层输出引脚
+                if net is not None and net not in self.wires and net not in self.pins:
+                    self.diags.error("SIG_CONFLICT", f"{tag} 连接 {a} -> {b}: {e['inst'].name}.{e['port']} "
+                                     f"已经接到 {net or '悬空'}，不能再引到顶层", inst=e["inst"].name, port=e["port"])
+                    return
+                if net is None:                             # 还没连：新开一根网络（以后还能从它扇出）
+                    net = self.wire(f"{e['inst'].name}_{e['port']}", e["w"], f"{tag}：{a} -> {b}")
+                    self.conn[key] = net
+                self._claim_top(pin, "output", e["w"], f"{e['inst'].name}.{e['port']}")
+                if pin != net:                               # pin == net：本来就导出在这个引脚上，不用再驱动
+                    self.ext_drv.setdefault(pin, []).append((net, f"{tag}：{e['inst'].name}.{e['port']}"))
+            elif e["dir"] == "input":                       # 顶层输入引脚 -> IP 输入
+                if pin in self.pins and self.pins[pin].dir == "output":
+                    self.diags.error("SIG_CONFLICT", f"{tag} 连接 {a} -> {b}: 顶层引脚 {pin} 已经是输出引脚，"
+                                    f"不能再当输入用（换一个引脚名）", pin=pin)
+                    return
+                net = pin
+                self.conn[key] = pin
+                self._claim_top(pin, "input", e["w"], f"{e['inst'].name}.{e['port']}")
+            else:
+                self.diags.error("SIG_DIR", f"{tag} 连接 {a} -> {b}: {e['inst'].name}.{e['port']} 是双向端口，"
+                                 f"不能直接接顶层引脚", inst=e["inst"].name, port=e["port"])
+                return
+            self.siglinks.append({"section": section, "from": a, "to": b, "net": net, "group": group,
+                                  "note": note, "auto": auto})
+            return
+        da, db = ea["dir"], eb["dir"]
+        if da == "output" and db == "input":
+            drv, rcv = ea, eb
+        elif db == "output" and da == "input":
+            drv, rcv = eb, ea
+        else:
+            self.diags.error("SIG_DIR", f"{tag} 连接 {a} -> {b}: 方向不对（{a} 是 {da}，{b} 是 {db}），"
+                             f"需要一端输出、一端输入", inst=ea["inst"].name)
+            return
+        dk, rk = (drv["inst"].name, drv["port"]), (rcv["inst"].name, rcv["port"])
+        if rk in self.conn:
+            self.diags.error("SIG_CONFLICT", f"{tag} 连接 {a} -> {b}: {rcv['inst'].name}.{rcv['port']} 已经连到别处"
+                             f"（{self.conn[rk] or '悬空'}）", inst=rcv["inst"].name, port=rcv["port"])
+            return
+        if drv["w"] != rcv["w"]:
+            self.diags.error("SIG_WIDTH", f"{tag} 连接 {a} -> {b}: 位宽不一致（{drv['w']} 对 {rcv['w']}）",
+                             inst=drv["inst"].name)
+            return
+        cross = self.d.check_sync_dom(self._port_domain(drv["inst"], drv["port"]),
+                                      self._port_domain(rcv["inst"], rcv["port"]))
+        if cross:
+            self.diags.warn("SIG_CDC", f"{tag} 连接 {a} -> {b} 跨时钟域（{cross}），这根信号线上没有同步器",
+                            inst=rcv["inst"].name, port=rcv["port"])
+        if dk in self.conn:                                  # 一个驱动扇出到多个接收端：共用同一根网络
+            net = self.conn[dk]
+            if net not in self.wires and net not in self.pins:
+                why = ("它在 IP 描述里的安排是悬空（open），要当驱动用得先改 IP 描述" if net == ""
+                       else f"已经接到 {net}，不能再扇出")
+                self.diags.error("SIG_CONFLICT", f"{tag} 连接 {a} -> {b}: {drv['inst'].name}.{drv['port']} {why}",
+                                 inst=drv["inst"].name, port=drv["port"])
+                return
+            self.conn[rk] = net
+            self.siglinks.append({"section": section, "from": a, "to": b, "net": net, "group": group,
+                                  "note": note, "auto": auto})
+            return
+        net = self.wire(f"{drv['inst'].name}_{drv['port']}", drv["w"], f"{tag}：{a} -> {b}")
+        self.conn[dk] = net
+        self.conn[rk] = net
+        self.siglinks.append({"section": section, "from": a, "to": b, "net": net, "group": group,
+                              "note": note, "auto": auto})
+
+    def _signal_ports(self, inst) -> list:
+        """实例上"像信号线一样一根一根连"的端口：去掉时钟、复位、中断源、总线接口。"""
+        ip = inst.ip
+        skip = {c["port"] for c in ip.clocks} | {r["port"] for r in ip.resets}
+        for intr in ip.interrupts:
+            skip |= {s["port"] for s in intr["sources"]}
+        for itf in ip.interfaces:
+            if ip.protocol(itf).kind != "user" or itf.name in inst.unused or itf.name in inst.expose:
+                skip |= set(itf.sig.values())
+        disp = ip.dispositions()
+        out = []
+        for p in ip.mod.ports:
+            if p.name in skip:
+                continue
+            k = (disp.get(p.name) or {}).get("kind")
+            if k not in (None, "iface", "signal"):
+                continue
+            out.append(p)
+        return out
+
+    # ---- 给 GUI"添加"表单用的候选端口（画布上没出现的实例也能加）----
+    # 候选是从展开完的 plan 里挑的：展开收尾（_complete）会把没连的端口先记成 ""，所以不能只看 conn 里有没有值。
+    def _free(self, inst, p) -> bool:
+        """这个端口还能不能接新的信号线 / 维测 / IO：没连过（收尾时记成悬空的 signal 端口也算）。
+        IP 描述里写明 open / float 的不算：那是"有意不接"。"""
+        cur = self.conn.get((inst.name, p.name))
+        if cur != "":
+            return cur is None
+        return (inst.ip.dispositions().get(p.name) or {}).get("kind") in (None, "signal")
+
+    def _can_drive(self, inst, p) -> bool:
+        """输出端口能不能当驱动（信号级连接 / 维测）：没连过的，或者已经连成网络 / 导出到引脚的（可以扇出）。"""
+        cur = self.conn.get((inst.name, p.name))
+        return self._free(inst, p) or cur in self.wires or cur in self.pins
+
+    def _obs_skip(self, inst, clk_too: bool = False) -> set:
+        """维测 / IO 不该碰的端口：时钟、复位、中断源、连着的总线接口。
+        clk_too：连时钟发生器输出的时钟 / 复位也不碰（时钟可以引出去做"时钟观测"，但不能走 IO 到 PAD）。"""
+        ip = inst.ip
+        skip = {c["port"] for c in ip.clocks} | {r["port"] for r in ip.resets}
+        if clk_too:
+            for dom in ip.domains:
+                skip |= {x for x in (dom.get("clk"), dom.get("rst")) if x}
+        for intr in ip.interrupts:
+            skip |= {s["port"] for s in intr["sources"]}
+        for itf in ip.interfaces:
+            if ip.protocol(itf).kind != "user" or itf.name in inst.unused or itf.name in inst.expose:
+                skip |= set(itf.sig.values())
+        return skip
+
+    @staticmethod
+    def _cand(inst, p) -> dict:
+        return {"ref": f"{inst.name}.{p.name}", "inst": inst.name, "port": p.name,
+                "dir": {"input": "in", "output": "out"}.get(p.dir, p.dir), "width": inst.width(p.name)}
+
+    def dbg_candidates(self) -> list:
+        """可以引到顶层去观测的输出端口：还没引过的；已经导出到引脚的（复用）和连成内部网络的（扇出）也能引。"""
+        used = {w["src"] for w in self.dbgrows}
+        out = []
+        for inst in self.d.insts:
+            if inst.ip is None:
+                continue
+            skip = self._obs_skip(inst)
+            for p in inst.ip.mod.ports:
+                if p.name in skip or p.dir != "output" or f"{inst.name}.{p.name}" in used:
+                    continue
+                if self._can_drive(inst, p):
+                    out.append(self._cand(inst, p))
+        return out
+
+    def io_candidates(self) -> list:
+        """可以经 IO 模块引到 PAD 的端口：不是总线 / 时钟 / 复位 / 中断，也没连到别处的。
+        现在直接导出到顶层的也算（改走 PAD 时会取消原来的导出）。"""
+        used = {tuple(e.src.split(".", 1)) for e in self.d.io} | {tuple(w["src"].split(".", 1)) for w in self.dbgrows}
+        linked = {ref for lk in self.siglinks for ref in (lk["from"], lk["to"])}
+        out = []
+        for inst in self.d.insts:
+            if inst.ip is None or inst.ip.category == "clock":
+                continue                            # 时钟发生器的端口不走 IO（参考时钟、各域的时钟 / 复位）
+            skip = self._obs_skip(inst, clk_too=True)
+            disp = inst.ip.dispositions()
+            for p in inst.ip.mod.ports:
+                ref = f"{inst.name}.{p.name}"
+                if p.name in skip or (inst.name, p.name) in used or ref in linked:
+                    continue
+                cur = self.conn.get((inst.name, p.name))
+                exported = cur in self.pins and (disp.get(p.name) or {}).get("kind") == "export"
+                if self._free(inst, p) or exported:
+                    out.append(self._cand(inst, p))
+        return out
+
+    def sig_candidates(self) -> dict:
+        """信号级连接可以当驱动（out）/ 接收（in）的端口：各实例上逐根连的信号端口。"""
+        out = {"out": [], "in": []}
+        for inst in self.d.insts:
+            if inst.ip is None:
+                continue
+            for p in self._signal_ports(inst):
+                if p.dir == "output":
+                    if self._can_drive(inst, p):
+                        out["out"].append(self._cand(inst, p))
+                elif p.dir == "input" and self._free(inst, p):
+                    out["in"].append(self._cand(inst, p))
+        return out
+
+    def _view_links(self):
+        d = self.d
+        hubs = {c: [i for i in d.insts if i.ip is not None and i.ip.category == c] for c in ("rb", "dft")}
+        for section, explicit in (("rb", d.rb_conns), ("dft", d.dft_conns)):
+            for lk in explicit:
+                self._link(lk.a, lk.b, section, lk.group, lk.note, auto=False)
+            # 同名自动匹配：hub（RB_CTL / DFT_CTRL）上还没连的信号，找唯一同名的对端。
+            # 名字同时出现在另一个 hub 上（比如 RB_CTL 的扫描端口）→ 归那个 hub 的视图管，这里不抢。
+            # 只匹配"一个输出对一个输入"；双向端口不自动连，两个同类 hub 之间也不自动连。
+            other = {p.name for i in hubs.get("dft" if section == "rb" else "rb", [])
+                     for p in self._signal_ports(i)}
+            for hub in hubs.get(section, []):
+                for p in self._signal_ports(hub):
+                    if p.name in other or p.dir == "inout" or (hub.name, p.name) in self.conn:
+                        continue
+                    want = "input" if p.dir == "output" else "output"
+                    cands = []
+                    for peer in d.insts:
+                        if peer is hub or peer.ip is None or peer.ip.category == section \
+                                or (peer.name, p.name) in self.conn:
+                            continue
+                        if p.name not in {q.name for q in peer.ip.mod.ports} or peer.ip.port(p.name).dir != want:
+                            continue
+                        cands.append(peer)
+                    if len(cands) == 1:
+                        self._link(f"{hub.name}.{p.name}", f"{cands[0].name}.{p.name}", section, "", "",
+                                   auto=True)
+        self._dbg_links()
+        self._io_links()
+
+    def _dbg_links(self):
+        """维测信号引到顶层引脚。四种情况：
+        还没连 / 悬空（open、没安排）→ 直接接一根新线到引脚；
+        已经导出到顶层引脚（output）→ 复用那个引脚（不新增引脚，视图里多一条维测；写了别的引脚名算冲突）；
+        已经连成内部网络（output）→ 从这根网络扇出到顶层引脚（assign pin = net，不动原来的连接）；
+        其它"已经连到别处"的情况报 DBG_CONFLICT。
+        """
+        taken: set = set()                     # 这次已经被维测占用的引脚名
+        for w in self.d.dbg:
+            inst_name, port = w.src.split(".", 1)
+            inst = self.d.instances.get(inst_name)
+            if inst is None or inst.ip is None:
+                continue
+            key = (inst.name, port)
+            cur = self.conn.get(key)            # None = 还没安排；"" = 悬空；其它 = 引脚名或网络名
+            d_, wd = inst.port_dir(port), inst.width(port)
+            row = {"src": w.src, "pin": None, "group": w.group, "note": w.note, "width": wd, "dir": d_,
+                   "mode": "direct"}
+            if cur is not None and cur != "" and d_ == "output" and cur in self.pins \
+                    and (w.pin is None or w.pin == cur):
+                taken.add(cur)                  # 本来就导出到顶层的输出：复用那根引脚（没写 pin 也复用）
+                row["pin"], row["mode"] = cur, "reuse"
+                self.dbgrows.append(row)
+                continue
+            pin = w.pin or self.uniq(f"dbg_{self.short(inst.name)}_{port}")
+            if not is_ident(pin):
+                self.diags.error("PIN_NAME", f"维测引脚名 {pin!r} 不是合法标识符", pin=pin)
+                continue
+            if pin in taken:
+                self.diags.error("DBG_CONFLICT", f"维测引脚 {pin} 已经被另一根维测信号占用（{w.src}）",
+                                 inst=inst.name, port=port, pin=pin)
+                continue
+            if cur in self.wires and d_ == "output":            # 已连的网络 → 扇出到引脚
+                if pin in self.pins:
+                    self.diags.error("DBG_CONFLICT", f"维测引脚 {pin} 已经被 {self.pins[pin].srcs} 占用，"
+                                     f"换一个引脚名（{w.src}）", inst=inst.name, port=port, pin=pin)
+                    continue
+                self._claim_top(pin, "output", wd, f"{inst.name}.{port}")
+                self.ext_drv.setdefault(pin, []).append((cur, f"维测：{inst.name}.{port}"))
+                taken.add(pin)
+                row["pin"], row["mode"] = pin, "fanout"
+                self.dbgrows.append(row)
+                continue
+            if cur is not None and cur != "":                   # 已经连到别处
+                self.diags.error("DBG_CONFLICT", f"维测信号 {w.src} 已经连到别处（{cur}），不能再引到顶层",
+                                 inst=inst.name, port=port)
+                continue
+            if pin in self.pins:                                # 还没连 / 悬空：接一个新引脚
+                self.diags.error("DBG_CONFLICT", f"维测引脚 {pin} 已经被 {self.pins[pin].srcs} 占用，"
+                                 f"换一个引脚名（{w.src}）", inst=inst.name, port=port, pin=pin)
+                continue
+            if d_ != "output":
+                kind = "输入" if d_ == "input" else "双向"
+                self.diags.warn("DBG_DIR", f"维测信号 {w.src} 是{kind}端口：引出来的是顶层{kind}引脚"
+                                f"（{pin}），只能从外部往里注入，观测不到东西；要观测的应该是输出端口",
+                                inst=inst.name, port=port, pin=pin)
+            self._claim_top(pin, d_, wd, f"{inst.name}.{port}")
+            self.conn[key] = pin
+            taken.add(pin)
+            row["pin"] = pin
+            self.dbgrows.append(row)
+
+    def _io_links(self):
+        pads = self.d.io
+        if not pads:
+            return
+        mod, iname = self.d.io_module, self.d.io_instance
+        ports: list = []
+        # IO 模块核心侧的端口名用"实例名_端口名"：两个实例有同名端口（比如两路 UART 的 txd）也不会撞
+        lower = {e.pad.lower() for e in pads} | {iname.lower(), mod.lower()}
+
+        def take(base: str) -> str:
+            n, k = base, 2
+            while n.lower() in lower:
+                n, k = f"{base}_{k}", k + 1
+            lower.add(n.lower())
+            return n
+
+        for entry in pads:
+            inst_name, port = entry.src.split(".", 1)
+            inst = self.d.instances.get(inst_name)
+            if inst is None or inst.ip is None:
+                continue
+            key = (inst.name, port)
+            if key in self.conn:
+                self.diags.error("IO_CONFLICT", f"IO 信号 {entry.src} 已经连到别处（{self.conn[key] or '悬空'}），"
+                                 f"不能再接 IO 模块", inst=inst.name, port=port)
+                continue
+            if entry.pad in self.pins or entry.pad in {p["name"] for p in ports}:
+                self.diags.error("IO_CONFLICT", f"IO 的 PAD 引脚 {entry.pad} 已经被占用（{entry.src}）",
+                                 pin=entry.pad)
+                continue
+            w, pdir = inst.width(port), inst.port_dir(port)
+            cport = take(f"{inst.name}_{port}")
+            core = self.wire(f"{inst.name}_{port}_io", w, f"IO：{inst.name}.{port}")
+            self.conn[key] = core
+            ports.append({"name": cport, "dir": {"output": "input", "input": "output"}.get(pdir, "inout"),
+                          "width": w, "conn": core, "pad": entry.pad, "src": entry.src})
+            self._claim_top(entry.pad, "inout", w, entry.src)
+            ports.append({"name": entry.pad, "dir": "inout", "width": w, "conn": entry.pad, "core": cport})
+            self.iorows.append({"src": entry.src, "pad": entry.pad, "group": entry.group, "note": entry.note,
+                                "width": w, "dir": pdir, "core": core, "port": cport})
+        if ports:
+            self._used.add(iname.lower())
+            self.pseudo.append({"module": mod, "instance": iname, "ports": ports, "title": "IO 模块"})
+
     # ---- 收尾检查 ----
     def _ext_pins(self):
         """外部引脚组：顶层该驱动的引脚在这里用 assign 驱动出来，并检查多处驱动 / 漏驱动。"""
@@ -1095,6 +1470,19 @@ class Plan:
                 self.diags.error("PIN_NAME", f"顶层引脚名 {name!r} 不是合法的 Verilog 标识符", pin=name)
 
     # ---------------------------------------------------------------- 对外摘要
+    def sig_ends(self, lk: dict) -> tuple:
+        """一条信号级连线的 (驱动端, 接收端)：按端口方向来，不看书写顺序。
+        soc.yaml 里两端写反了、或者同名自动连是从接收侧那一头起算的，文档和视图里都按驱动 -> 接收写。"""
+        def is_out(ref: str) -> bool:
+            if ref.startswith("top:"):
+                p = self.pins.get(ref[4:])
+                return p is not None and p.dir == "output"
+            name, port = ref.split(".", 1)
+            inst = self.d.instances.get(name)
+            return inst is not None and inst.ip is not None and inst.port_dir(port) == "output"
+        a, b = lk["from"], lk["to"]
+        return (b, a) if is_out(b) and not is_out(a) else (a, b)
+
     def bus_summary(self) -> list:
         return self.buses
 

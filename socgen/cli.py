@@ -7,6 +7,7 @@
     python -m socgen build <soc.yaml>            生成顶层 / flist / 地址表 / 连线文档
     python -m socgen check <soc.yaml>            build 之后用 pyslang 详细化
     python -m socgen gui [<soc.yaml>]            启动本地 GUI
+    python -m socgen template [<soc.yaml>] [-o F] 生成输入件模板（所有 IP + 芯片顶层，留空列给你填分类/连线）
 
 validate / build / check 的流程在 pipeline.py 里，本地 GUI 用的是同一套。
 """
@@ -134,6 +135,18 @@ def cmd_check(a):
     sys.exit(0 if r["ok"] else 1)
 
 
+def cmd_template(a):
+    from . import template
+    txt = template.render(None, a.spec, a.catalog)
+    if a.out == "-":
+        sys.stdout.write(txt)
+        return
+    p = Path(a.out) if a.out else Path(__file__).resolve().parent.parent / "docs" / "输入件模板.md"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(txt, encoding="utf-8", newline="\n")
+    print(f"已生成输入件模板 -> {p}（{len(txt.splitlines())} 行，{len(txt)} 字符）")
+
+
 def cmd_gui(a):
     from .server import serve
     serve(a.spec, port=a.port, catalog_dir=a.catalog, open_browser=not a.no_browser)
@@ -151,7 +164,7 @@ def main(argv=None):
     q.add_argument("--make-shell", action="store_true", help="从真实 RTL 的模块头生成空壳")
     q.add_argument("--rtl", help="真实实现的路径（相对 IP 库目录）")
     q.add_argument("--title")
-    q.add_argument("--category", choices=["cpu", "mem", "fabric", "bridge", "periph", "clock", "rb", "misc"])
+    q.add_argument("--category", choices=["cpu", "mem", "fabric", "bridge", "periph", "clock", "rb", "dft", "glue", "misc"])
     q.add_argument("--example", action="store_true", help="标记为示例空壳")
     q.add_argument("--bundle", help="自定义成组接口名（如 rb_example）")
     q.add_argument("--bundle-role", default="master", choices=["master", "slave"])
@@ -175,6 +188,11 @@ def main(argv=None):
     q.add_argument("--port", type=int, default=8765)
     q.add_argument("--no-browser", action="store_true")
     q.set_defaults(fn=cmd_gui)
+    q = sub.add_parser("template", help="生成输入件模板（所有 IP + 芯片顶层）")
+    q.add_argument("spec", nargs="?", help="soc.yaml（给了才列芯片顶层）")
+    q.add_argument("--catalog")
+    q.add_argument("--out", "-o", default=None, help="输出路径，- 表示打到标准输出（默认 docs/输入件模板.md）")
+    q.set_defaults(fn=cmd_template)
     a = p.parse_args(argv)
     a.fn(a)
 

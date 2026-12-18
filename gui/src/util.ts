@@ -36,7 +36,8 @@ export const VER: Record<string, string> = {
   custom: '自定义',
 };
 export const CAT: Record<string, string> = {
-  cpu: '处理器', mem: '存储', fabric: '互连', bridge: '桥', periph: '外设', clock: '时钟', rb: '寄存器块', misc: '其它',
+  cpu: '处理器', mem: '存储', fabric: '互连', bridge: '桥', periph: '外设', clock: '时钟', rb: '寄存器块',
+  dft: 'DFT', glue: '粘合逻辑', misc: '其它',
 };
 
 export const setInst = (s: Spec, name: string, f: (i: Inst) => Inst): Spec => ({
@@ -63,7 +64,14 @@ export function renameNode(s: Spec, from: string, to: string): Spec {
     instances: (s.instances ?? []).map((i) => (i.name === from ? { ...i, name: to } : i)),
     external: (s.external ?? []).map((e) => (e.name === from ? { ...e, name: to } : e)),
     connections: (s.connections ?? []).map((c) => ({ ...c, m: fix(c.m), s: fix(c.s) })),
-    irqs: (s.irqs ?? []).map((x) => ({ ...x, src: renameRef(x.src, from, to) })),
+    irqs: (s.irqs ?? []).map((x) => ({
+      ...x, src: renameRef(x.src, from, to),
+      ...(x.cpu === from ? { cpu: to } : {}),
+    })),
+    rb_conns: (s.rb_conns ?? []).map((c) => ({ ...c, from: fix(c.from), to: fix(c.to) })),
+    dft_conns: (s.dft_conns ?? []).map((c) => ({ ...c, from: fix(c.from), to: fix(c.to) })),
+    dbg: (s.dbg ?? []).map((x) => ({ ...x, src: fix(x.src) })),
+    io: (s.io ?? []).map((x) => ({ ...x, src: fix(x.src) })),
   };
 }
 
@@ -110,3 +118,36 @@ export const kvText = (v: Record<string, string> | undefined): string =>
 /** 两组 id 的内容是否完全一样（不看数组本身是不是同一个）。 */
 export const sameIds = (a: string[], b: string[]): boolean =>
   a.length === b.length && a.every((x, i) => x === b[i]);
+
+/** 一行里的端口：CRG 的行把时钟和复位成组（ports = ["pclk","presetn"]），第一个是时钟、第二个是复位。 */
+export function rowPorts(row: { label: string; kind: string; ports?: string[] }): { port: string; kind: string }[] {
+  const ps = row.ports && row.ports.length ? row.ports : [row.label];
+  if (ps.length <= 1) return [{ port: ps[0], kind: row.kind }];
+  return ps.map((p, i) => ({ port: p, kind: i === 0 ? 'clk' : 'rst' }));
+}
+
+/** 只绑一个端口：value 是时钟域名，或者 "top:<顶层引脚名>"，空 = 回到 IP 默认的域。 */
+export function setBind(spec: Spec, instName: string, port: string, kind: string, value: string): Spec {
+  return {
+    ...spec,
+    instances: (spec.instances ?? []).map((i) => {
+      if (i.name !== instName) return i;
+      const key = kind === 'clk' ? 'clocks' : 'resets';
+      const m: Record<string, string> = { ...((i as any)[key] ?? {}) };
+      if (value) m[port] = value; else delete m[port];
+      return { ...i, [key]: Object.keys(m).length ? m : undefined } as Inst;
+    }),
+  };
+}
+
+/** 绑一整行：时钟和复位成组，一起绑到同一个域（或同一个顶层引脚）。
+ *  onlyPort 给定时只绑这一根（顶层引脚通常是时钟、复位各拖一次）。 */
+export function bindRow(spec: Spec, instName: string, row: { label: string; kind: string; ports?: string[] },
+                        value: string, onlyPort?: string): Spec {
+  let s = spec;
+  for (const { port, kind } of rowPorts(row)) {
+    if (onlyPort && port !== onlyPort) continue;
+    s = setBind(s, instName, port, kind, value);
+  }
+  return s;
+}

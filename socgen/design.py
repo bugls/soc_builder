@@ -40,11 +40,16 @@ weak0 weak1 while wire wor xnor xor
 
 IDENT_RX = re.compile(vparse.IDENT)
 TOP_KEYS = {"project", "top", "title", "note", "catalog", "sync_groups", "instances", "external",
-            "connections", "irqs", "gui"}
+            "connections", "irqs", "gui",
+            "rb_groups", "rb_conns", "dft_conns", "dbg", "io", "io_module", "io_instance"}
 INST_KEYS = {"ip", "name", "params", "clocks", "resets", "pins", "unused", "expose", "note"}
 EXT_KEYS = {"name", "proto", "profile", "role", "params", "naming", "only", "pins", "ties", "clock", "note"}
 CONN_KEYS = {"m", "s", "name", "window", "base", "size", "async", "ties", "note"}
-IRQ_KEYS = {"src", "pin"}
+IRQ_KEYS = {"src", "pin", "num", "cpu", "note"}
+SIGLINK_KEYS = {"from", "to", "group", "note"}
+RB_GROUP_KEYS = {"name", "signals", "note"}
+DBG_KEYS = {"src", "pin", "group", "note"}
+IO_KEYS = {"group", "pad", "src", "note"}
 
 
 def parse_int(v):
@@ -67,6 +72,13 @@ def hexu(v: int, pad: int = 8) -> str:
 
 def is_ident(s) -> bool:
     return isinstance(s, str) and bool(IDENT_RX.fullmatch(s)) and s not in VERILOG_KEYWORDS
+
+
+def top_pin(bind) -> str | None:
+    """"top:<引脚名>" 绑定（时钟 / 复位直接来自顶层引脚，不经过时钟发生器）里的引脚名；
+    不是顶层绑定返回 None。"""
+    s = str(bind or "")
+    return s[4:] if s.startswith("top:") else None
 
 
 def render_name(logical: str, style: str) -> str:
@@ -166,9 +178,19 @@ class Instance:
             if port not in port_names:
                 diags.error("SPEC_PIN", f"{self.name}: pins 里的端口 {port} 不存在", inst=self.name)
         for port, dom in {**self.clk_bind, **self.rst_bind}.items():
+            pin = top_pin(dom)
+            if pin:                                    # 直接来自顶层引脚（不经过时钟发生器）
+                if not is_ident(pin):
+                    diags.error("SPEC_CLK", f"{self.name}: {port} 绑定的顶层引脚名 {pin!r} 不是合法标识符",
+                                inst=self.name, port=port)
+                continue
             if dom not in design.domains and dom not in design._pending_domains:
                 diags.error("DOM_UNKNOWN", f"{self.name}: 时钟域 {dom} 不存在（没有时钟发生器提供这个域）",
                             inst=self.name, port=port)
+
+    @staticmethod
+    def top_pin(bind) -> str | None:
+        return top_pin(bind)
 
     def width(self, port: str):
         return self.ip.width(port, self.env) if self.ip else None
@@ -363,6 +385,39 @@ class IrqWire:
     pin: str | None          # None = 自动命名
     inst: str
     irq: str
+    num: int | None = None   # CPU 中断号（可编辑）
+    cpu: str | None = None   # 送给哪个 CPU 实例
+    note: str = ""
+
+
+@dataclass
+class SigLink:
+    """信号级点对点连接：RB_CTL / DFT 这类"一根一根信号"的连线。
+    a / b 是端点，写成 实例.端口 或 top:顶层引脚；from 是驱动侧，to 是接收侧。"""
+    section: str             # "rb" | "dft"
+    a: str
+    b: str
+    group: str = ""
+    note: str = ""
+    auto: bool = False       # 同名自动匹配出来的
+
+
+@dataclass
+class DbgWire:
+    """维测信号：直接引到顶层引脚，带分组标签。"""
+    src: str                 # "u_x.pc"
+    pin: str | None
+    group: str = ""
+    note: str = ""
+
+
+@dataclass
+class IoPad:
+    """IO 视图条目：小 IP 的端口经伪 IO 模块送到顶层 PAD。"""
+    src: str                 # "u_uart.uart_txd"
+    pad: str                 # 顶层 PAD 引脚名
+    group: str = ""
+    note: str = ""
 
 
 class Design:
@@ -376,6 +431,12 @@ class Design:
         self.domains: dict[str, Domain] = {}
         self.connections: list[Connection] = []
         self.irqs: list[IrqWire] = []
+        self.rb_groups: list[dict] = []
+        self.rb_conns: list[SigLink] = []
+        self.dft_conns: list[SigLink] = []
+        self.dbg: list[DbgWire] = []
+        self.io: list[IoPad] = []
+        self.io_module, self.io_instance = "soc_io", "u_io"
         self.sync_groups: list = []
         self.gui: dict = {}
         self.name, self.top, self.title, self.note = "soc", "soc_top", "soc", ""
@@ -450,7 +511,7 @@ class Design:
             self.connections.append(Connection(idx, spec, str(m), str(s)))
         for spec in data.get("irqs") or []:
             if not isinstance(spec, dict) or set(spec) - IRQ_KEYS:
-                diags.error("SPEC_IRQ", f"中断条目只能有 src / pin: {spec!r}")
+                diags.error("SPEC_IRQ", f"中断条目只能有 src / pin / num / cpu / note: {spec!r}")
                 continue
             src = str(spec.get("src") or "")
             if "." not in src:
@@ -460,7 +521,169 @@ class Design:
             if pin is not None and not is_ident(str(pin)):
                 diags.error("SPEC_IRQ", f"中断引脚名 {pin!r} 不是合法标识符")
             inst_name, irq = src.split(".", 1)
-            self.irqs.append(IrqWire(src, str(pin) if pin else None, inst_name, irq))
+            num = spec.get("num")
+            if num is not None and not isinstance(num, bool):
+                try:
+                    num = int(str(num), 0)
+                except ValueError:
+                    diags.error("SPEC_IRQ", f"中断 {src} 的编号 {num!r} 不是整数")
+                    num = None
+                if num is not None and num < 0:
+                    diags.error("SPEC_IRQ", f"中断 {src} 的编号不能是负数（{num}）")
+                    num = None
+            else:
+                num = None
+            cpu = spec.get("cpu")
+            if cpu is not None:
+                cpu = str(cpu)
+                if cpu not in self.instances:
+                    diags.error("SPEC_IRQ", f"中断 {src} 归属的 CPU 实例 {cpu!r} 不存在", inst=cpu)
+                    cpu = None
+            self.irqs.append(IrqWire(src, str(pin) if pin else None, inst_name, irq, num, cpu,
+                                     str(spec.get("note") or "")))
+        seen_num: dict = {}
+        for w in self.irqs:
+            if w.num is None:
+                continue
+            k = (w.cpu or "", w.num)
+            if k in seen_num:
+                diags.error("IRQ_NUM_DUP", f"中断 {w.src} 和 {seen_num[k]} 用了同一个中断号 {w.num}", inst=w.inst)
+            else:
+                seen_num[k] = w.src
+        self._load_views(data)
+
+    # ---- 其余视图的连线数据（RB / DFT / 维测 / IO）----
+    def _sigref(self, ref, code: str, where: str):
+        """校验信号端点：实例.端口 或 top:顶层引脚。"""
+        s = str(ref or "")
+        if s.startswith("top:"):
+            pin = s[4:]
+            if not is_ident(pin):
+                self.diags.error(code, f"{where}: 顶层引脚名 {pin!r} 不是合法标识符")
+                return None
+            return s
+        if "." not in s:
+            self.diags.error(code, f"{where}: 信号端点 {s!r} 应写成 实例.端口 或 top:引脚名")
+            return None
+        inst_name, port = s.split(".", 1)
+        inst = self.instances.get(inst_name)
+        if inst is None:
+            self.diags.error(code, f"{where}: 实例 {inst_name!r} 不存在", inst=inst_name)
+            return None
+        if inst.ip is None:
+            return None
+        if port not in {p.name for p in inst.ip.mod.ports}:
+            self.diags.error(code, f"{where}: {inst_name} 没有端口 {port}", inst=inst_name, port=port)
+            return None
+        return s
+
+    def _load_views(self, data: dict):
+        diags = self.diags
+        self.io_module = str(data.get("io_module") or "soc_io")
+        self.io_instance = str(data.get("io_instance") or "u_io")
+        if not is_ident(self.io_module):
+            diags.error("SPEC_IO", f"io_module {self.io_module!r} 不是合法标识符")
+        if not is_ident(self.io_instance):
+            diags.error("SPEC_IO", f"io_instance {self.io_instance!r} 不是合法标识符")
+        if self.io_instance in self.instances or self.io_instance in self.externals:
+            diags.error("SPEC_IO", f"io_instance 名字 {self.io_instance!r} 和已有实例 / 外部引脚组重复")
+        if data.get("io"):
+            # 伪模块会写成 rtl/modules/<io_module>.v：和顶层或某个 IP 的模块重名，就会覆盖那个文件
+            owners = {self.top: f"顶层模块 {self.top}"}
+            for inst in self.insts:
+                if inst.ip is not None:
+                    owners.setdefault(inst.ip.name, f"IP 模块 {inst.ip.name}（实例 {inst.name}）")
+            if self.io_module in owners:
+                diags.error("SPEC_IO", f"io_module {self.io_module!r} 和 {owners[self.io_module]} 重名，"
+                                        f"换一个模块名（默认 soc_io）")
+        names: set = set()
+        for idx, spec in enumerate(data.get("rb_groups") or []):
+            where = f"rb_groups 第 {idx + 1} 条"
+            if not isinstance(spec, dict) or set(spec) - RB_GROUP_KEYS:
+                diags.error("SPEC_RB", f"{where}: RB 分组条目只能有 name / signals / note: {spec!r}")
+                continue
+            name = str(spec.get("name") or "")
+            sigs = spec.get("signals")
+            if sigs is None:
+                sigs = []
+            if not isinstance(sigs, list) or any(not isinstance(x, str) or not x for x in sigs):
+                diags.error("SPEC_RB", f"{where}: signals 要写成端口名的列表（{name + ': ' if name else ''}"
+                                        f"[cfg_en, cfg_mode]）")
+                sigs = [x for x in sigs if isinstance(x, str)] if isinstance(sigs, list) else []
+            if not name:
+                diags.error("SPEC_RB", f"{where}: 分组要有名字")
+            elif name in names:
+                diags.error("SPEC_RB", f"{where}: 分组名 {name!r} 重复")
+            names.add(name)
+            self.rb_groups.append({"name": name, "signals": [str(x) for x in sigs],
+                                   "note": str(spec.get("note") or "")})
+        for key, out, section, code in (("rb_conns", self.rb_conns, "rb", "SPEC_RB"),
+                                        ("dft_conns", self.dft_conns, "dft", "SPEC_DFT")):
+            for idx, spec in enumerate(data.get(key) or []):
+                where = f"{key} 第 {idx + 1} 条"
+                if not isinstance(spec, dict) or set(spec) - SIGLINK_KEYS:
+                    diags.error(code, f"{where}: 条目只能有 from / to / group / note: {spec!r}")
+                    continue
+                a = self._sigref(spec.get("from"), code, where)
+                b = self._sigref(spec.get("to"), code, where)
+                if not a or not b:
+                    continue
+                if a == b:
+                    diags.error(code, f"{where}: 两端是同一个端口 {a}")
+                    continue
+                out.append(SigLink(section, a, b, str(spec.get("group") or ""), str(spec.get("note") or "")))
+        # 分组里写的信号名：要么是某个寄存器块上的端口，要么出现在显式连线里（写错了只是标签打不上，警告）
+        known = {p.name for i in self.insts if i.ip is not None and i.ip.category == "rb" for p in i.ip.mod.ports}
+        known |= {ref.split(".", 1)[1] for lk in self.rb_conns for ref in (lk.a, lk.b) if not ref.startswith("top:")}
+        for g in self.rb_groups:
+            for s in g["signals"]:
+                if s not in known:
+                    diags.warn("RB_GROUP", f"RB 分组 {g['name']} 的信号 {s}：寄存器块上没有这个端口，"
+                                            f"这个标签打不到任何行上")
+            if g["name"] and not g["signals"]:
+                diags.info("RB_GROUP", f"RB 分组 {g['name']} 里还没有信号")
+        seen_dbg: set = set()
+        for idx, spec in enumerate(data.get("dbg") or []):
+            where = f"dbg 第 {idx + 1} 条"
+            if not isinstance(spec, dict) or set(spec) - DBG_KEYS:
+                diags.error("SPEC_DBG", f"{where}: 条目只能有 src / pin / group / note: {spec!r}")
+                continue
+            src = self._sigref(spec.get("src"), "SPEC_DBG", where)
+            if not src or src.startswith("top:"):
+                if src:
+                    diags.error("SPEC_DBG", f"{where}: src 必须是 实例.端口")
+                continue
+            if src in seen_dbg:               # 同一根信号写两条：视图里会出现两行同名的行，连线也对不上
+                diags.error("SPEC_DBG", f"{where}: {src} 已经在前面写过一条维测了")
+                continue
+            seen_dbg.add(src)
+            pin = spec.get("pin")
+            if pin is not None and not is_ident(str(pin)):
+                diags.error("SPEC_DBG", f"{where}: 引脚名 {pin!r} 不是合法标识符")
+                pin = None
+            self.dbg.append(DbgWire(src, str(pin) if pin else None, str(spec.get("group") or ""),
+                                    str(spec.get("note") or "")))
+        for idx, spec in enumerate(data.get("io") or []):
+            where = f"io 第 {idx + 1} 条"
+            if not isinstance(spec, dict) or set(spec) - IO_KEYS:
+                diags.error("SPEC_IO", f"{where}: 条目只能有 group / pad / src / note: {spec!r}")
+                continue
+            src = self._sigref(spec.get("src"), "SPEC_IO", where)
+            if not src or src.startswith("top:"):
+                if src:
+                    diags.error("SPEC_IO", f"{where}: src 必须是 实例.端口")
+                continue
+            pad = spec.get("pad")
+            if not pad or not is_ident(str(pad)):
+                diags.error("SPEC_IO", f"{where}: pad 引脚名 {pad!r} 不是合法标识符")
+                continue
+            self.io.append(IoPad(src, str(pad), str(spec.get("group") or ""), str(spec.get("note") or "")))
+        pads = [p.pad for p in self.io]
+        for pad in {x for x in pads if pads.count(x) > 1}:
+            diags.error("SPEC_IO", f"IO 条目里 PAD 引脚名 {pad} 重复", pin=pad)
+        srcs = [p.src for p in self.io]
+        for src in {x for x in srcs if srcs.count(x) > 1}:
+            diags.error("SPEC_IO", f"端口 {src} 写了多条 IO：一个端口只能引到一个 PAD")
 
     def _domains(self):
         for inst in self.insts:
@@ -509,12 +732,16 @@ class Design:
 
     def check_sync(self, bf_m: BFace, bf_s: BFace):
         """两个接口是否在同一个同步组；跨组时返回 "域A -> 域B"，否则 None。"""
-        a, b = bf_m.domain(), bf_s.domain()
+        return self.check_sync_dom(bf_m.domain(), bf_s.domain())
+
+    def check_sync_dom(self, a, b):
+        """两个时钟域是否在同一个同步组（上面那个的域名版，信号级连接也用它）。
+        直接来自顶层引脚的时钟（top:...）不知道和谁同频，不参与判断。"""
         for dom in (a, b):
-            if dom and dom not in self.domains:
+            if dom and not top_pin(dom) and dom not in self.domains:
                 self.diags.error("DOM_UNKNOWN", f"时钟域 {dom} 不存在（没有时钟发生器提供这个域）")
                 return None
-        if a is None or b is None or a == b:
+        if not a or not b or a == b or top_pin(a) or top_pin(b):
             return None
         if self.domains[a].group == self.domains[b].group:
             return None

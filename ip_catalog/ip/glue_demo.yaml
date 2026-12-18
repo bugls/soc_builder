@@ -1,0 +1,24 @@
+name: glue_demo
+title: 粘合逻辑（GLUE）
+category: glue
+source: glue_demo.v
+shell: shells/glue_demo.v
+clocks:
+- port: clk
+  domain: apb
+resets:
+- port: rst_n
+  pol: low
+  domain: apb
+# 粘合逻辑：RB_CTL 配置、DFT 控制、维测观测都按信号线连进来
+signals:
+- cfg_en
+- cfg_mode
+- cfg_thold
+- sts_busy
+- sts_count
+- scan_en
+- scan_mode
+- test_mode
+- pc_obs
+- lr_obs

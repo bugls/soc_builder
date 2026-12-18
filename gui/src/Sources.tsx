@@ -16,7 +16,7 @@ interface Props {
   onAdd: (ip: string) => void;
 }
 
-const ORDER = ['cpu', 'fabric', 'bridge', 'mem', 'periph', 'rb', 'clock', 'misc'];
+const ORDER = ['cpu', 'fabric', 'bridge', 'mem', 'periph', 'rb', 'dft', 'glue', 'clock', 'misc'];
 
 export function Sources({ catalog, q, onQ, extForm, onExtForm, onAddExt, onAdd }: Props) {
   const ips = catalog?.ips ?? [];

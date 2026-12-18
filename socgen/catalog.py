@@ -165,7 +165,7 @@ class IP:
 
     def __init__(self, cat: "Catalog", name: str, data: dict):
         allowed = {"name", "title", "category", "source", "shell", "rtl", "ports_fp", "params",
-                   "interfaces", "clocks", "resets", "interrupts", "domains", "pins", "glue"}
+                   "interfaces", "clocks", "resets", "interrupts", "domains", "pins", "glue", "signals"}
         extra = set(data) - allowed
         if extra:
             raise CatalogError(f"IP {name}: 描述里有未知字段 {sorted(extra)}")
@@ -195,6 +195,8 @@ class IP:
         self.domains = list(data.get("domains") or [])
         self.pins = data.get("pins") or {}
         self.glue = data.get("glue")
+        # signals：按信号线一根一根连的端口（RB_CTL / DFT 视图里连到别的 IP 或顶层），默认不导出
+        self.signals = list(data.get("signals") or [])
         self._check(diags := Diags())
         self.load_diags = diags
 
@@ -329,6 +331,8 @@ class IP:
         for key in ("open", "net"):
             for port in pins.get(key) or []:
                 claim(port, f"pins.{key}")
+        for port in self.signals:
+            claim(port, "signals")
         for pin, b in (pins.get("bus") or {}).items():
             bits = b.get("bits")
             if not isinstance(bits, (str, dict)) or (isinstance(bits, str) and "{n}" not in bits):
@@ -423,6 +427,8 @@ class IP:
             put(port, {"kind": "open"}, force=True)
         for port in self.pins.get("net") or []:
             put(port, {"kind": "net"}, force=True)
+        for port in self.signals:
+            put(port, {"kind": "signal"}, force=True)
         return d
 
 

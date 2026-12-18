@@ -1,0 +1,13 @@
+name: dft_dummy
+title: DFT 控制桩（DFT_DUMMY）
+category: dft
+source: dft_dummy.v
+shell: shells/dft_dummy.v
+# 这些端口在 DFT 视图里按信号线一根一根连（连到别的 IP 或顶层引脚）
+signals:
+- scan_en
+- scan_mode
+- test_mode
+- scan_clk
+- scan_rst_n
+- dft_done

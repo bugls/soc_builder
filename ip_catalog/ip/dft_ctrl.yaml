@@ -1,0 +1,15 @@
+name: dft_ctrl
+title: DFT 控制器（DFT_CTRL）
+category: dft
+source: dft_ctrl.v
+shell: shells/dft_ctrl.v
+# 扫描时钟 / 扫描复位来自芯片顶层；扫描使能 / 模式分给各 IP，扫描链把各 IP 串起来
+signals:
+- dft_scan_clk
+- dft_scan_rst_n
+- dft_scan_en
+- dft_scan_mode
+- dft_test_mode
+- dft_scan_out
+- dft_scan_in
+- dft_done

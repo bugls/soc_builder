@@ -2,7 +2,9 @@
  *  菜单栏 + 图标工具条 / 左：流程导航 + IP 库 / 中：画布 / 右：大纲 · 属性 · 地址表 / 下：控制台 / 状态栏。
  *
  *  设计描述（soc.yaml 的数据）是唯一的"真相"：任何改动都先改它，再交给后端校验，
- *  后端返回的画布数据（节点、连线、诊断）用来重画。连线是一条成组连接，不是一根根信号线。
+ *  后端返回的画布数据（节点、连线、诊断）用来重画。
+ *  画布有 7 个视图：总线视图里连线是一条成组连接，不是一根根信号线；其余 6 个（时钟复位 / RB_CTL / DFT /
+ *  中断 / 维测 / IO）是同一份顶层连线的不同视角，一行一根信号。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -15,6 +17,8 @@ import { api } from './api';
 import { SocEdge, type SocEdgeData, type SocRFEdge } from './SocEdge';
 import { SocNode, type SocNodeData, type SocRFNode } from './SocNode';
 import { Inspector } from './Inspector';
+import { SigView, NO_SIG_SEL, type FlowCtl, type SigSel } from './SigView';
+import { SigInspector } from './SigInspector';
 import { MenuBar, type Menu } from './MenuBar';
 import { FlowNav, type LastRun, type Stage } from './FlowNav';
 import { Sources, type ExtForm } from './Sources';
@@ -22,13 +26,26 @@ import { AddrTable, Outline } from './Outline';
 import { Console, type CTab, type LogLine } from './Console';
 import { Icon, type IconName } from './Icon';
 import { anchorY, autoLayout, COL_STEP, heightOf, type XY } from './layout';
-import type { Catalog, Conn, Diag, Port, RunResponse, RunResult, Spec, View } from './types';
+import type { Catalog, Conn, Diag, Port, RunResponse, RunResult, SigLink, SigNode, SigRow, Spec, TabId, View } from './types';
 import type { SocEdge as SocEdgeView } from './types';
-import { canJoin, CAT, connIndex, famClass, famColorOf, nodeIdOf, sameIds } from './util';
+import { bindRow, canJoin, CAT, connIndex, famClass, famColorOf, nodeIdOf, rowPorts, sameIds } from './util';
 
 const nodeTypes = { soc: SocNode };
 const edgeTypes = { soc: SocEdge };
 const STAGE_NAME: Record<string, string> = { validate: '校验', build: '生成', check: '检查' };
+
+/** 画布的 7 个视图：总线只连总线，其余每个视图是同一份顶层连线的另一个视角。 */
+const TABS: { id: TabId; label: string; tip: string }[] = [
+  { id: 'bus', label: '总线', tip: '总线视图：成组连接（AXI / AHB / APB）' },
+  { id: 'crg', label: '时钟复位', tip: '时钟复位：每个 IP 的时钟 / 复位绑到哪个域，哪些直接来自顶层引脚' },
+  { id: 'rb', label: 'RB_CTL', tip: 'RB_CTL：寄存器块的 cfg / sts 信号接到哪些 IP、GLUE' },
+  { id: 'dft', label: 'DFT', tip: 'DFT：扫描 / 测试控制信号接到哪些 IP，扫描链怎么串' },
+  { id: 'irq', label: '中断', tip: 'CPU 中断：中断来自哪个 IP、号是多少、送给哪个 CPU' },
+  { id: 'dbg', label: '维测', tip: '维测：观测信号直接引到顶层引脚' },
+  { id: 'io', label: 'IO', tip: 'IO：小 IP 的对外端口经 IO 模块送到顶层 PAD' },
+];
+/** 这些诊断码说的是信号视图里的东西：点它们定位到对应的视图，而不是总线画布上的模块。 */
+const SIG_CODE = /^(SIG_|RB_|DBG_|IO_|SPEC_RB|SPEC_DFT|SPEC_DBG|SPEC_IO|IRQ_|DOM_)/;
 
 const EMPTY: Spec = {
   project: 'soc', top: 'soc_top', title: 'SoC',
@@ -40,10 +57,16 @@ type Theme = 'light' | 'dark';
 const THEME_KEY = 'socgen.theme';
 type Sel = { nodes: string[]; edges: string[] };
 
-const HELP = `画布
-  · 从主口引脚拖到从口引脚 = 整组连接：一个锚点连一次，全部信号自动展开
+const HELP = `画布（7 个视图，在画布上方切）
+  · 总线：从主口引脚拖到从口引脚 = 整组连接，一个锚点连一次，全部信号自动展开
   · APB / AHB 主口可以连多个从设备，地址自动分配；也可以先点选多个从口，再点一下主口一次连上（Esc 取消）
   · 跨族不能直连（比如 AXI 直连 APB），中间需要一个桥 IP
+  · 时钟复位：从中间的时钟域拖到右边 IP 的时钟那一行 = 成组绑定；从左边的顶层引脚拖过去 = 直接用顶层引脚
+  · RB_CTL / DFT：从输出那一行拖到输入那一行 = 一根信号线（虚线是同名自动连的，不用手连）
+  · 维测 / IO：从信号行拖到顶层的箭头上 = 换一根引脚；要加新的用右侧"属性"里的"添加"
+  · 点一行信号或一条线，右边的"属性"里改；Delete 删掉选中的连线（同名自动连的删不掉）
+
+总线视图
   · 点模块或连线，右边的"属性"里改参数、基地址、时钟域；点连线能看逐信号表
 
 快捷键
@@ -102,9 +125,27 @@ function Shell() {
   const [toast, setToast] = useState<{ msg: string; kind: 'info' | 'warn' } | null>(null);
   const [connecting, setConnecting] = useState<{ from: Port; valid: string[] } | null>(null);
   const connectingRef = useRef(connecting);
-  /** 让所有节点都在视野里（节点还没量好尺寸时 React Flow 会等量好再适配）。 */
-  const fitAll = () => { window.setTimeout(() => { void fitView({ padding: 0.15, duration: 300, maxZoom: 1 }); }, 60); };
+  /** 让所有节点都在视野里（节点还没量好尺寸时 React Flow 会等量好再适配）。
+   *  总线画布用的是外面这层 provider；信号画布各自带一层，实例由 SigView 挂上以后报上来。 */
+  const busFlow = useMemo<FlowCtl>(() => ({ fitView, zoomIn, zoomOut }), [fitView, zoomIn, zoomOut]);
+  const sigInst = useRef<FlowCtl | null>(null);
+  const flowNow = () => (tabRef.current === 'bus' ? busFlow : sigInst.current);
+  const [sigZoom, setSigZoom] = useState(1);
+  const fitAll = () => {
+    const f = flowNow();
+    if (f) window.setTimeout(() => { void f.fitView({ padding: 0.15, duration: 300, maxZoom: 1 }); }, 60);
+  };
+  const zoomStep = (dir: number) => {
+    const f = flowNow();
+    if (f) void (dir > 0 ? f.zoomIn({ duration: 200 }) : f.zoomOut({ duration: 200 }));
+  };
   const [picked, setPicked] = useState<Port[]>([]);
+  /** 画布上现在是哪个视图；sigSel 是信号视图里选中的行 / 线；sigEpoch 加一 = 把信号画布重新挂一遍（回到后端的布局）。 */
+  const [tab, setTab] = useState<TabId>('bus');
+  const tabRef = useRef<TabId>('bus');
+  tabRef.current = tab;
+  const [sigSel, setSigSel] = useState<SigSel>(NO_SIG_SEL);
+  const [sigEpoch, setSigEpoch] = useState(0);
   const [dirty, setDirty] = useState(false);
   const dirtyRef = useRef(false);
   const setD = (v: boolean) => { dirtyRef.current = v; setDirty(v); };
@@ -233,6 +274,7 @@ function Shell() {
     seq.current++;
     setBusy(false);
     setPath(p); setSel(NO_SEL); setPicked([]); setD(false); history.current = [];
+    setTab('bus'); setSigSel(NO_SIG_SEL);
     setView(r.view); setYaml(r.yaml); setResult(r.result);
     setLastRun({});
     dataRef.current = r.data ?? EMPTY; setData(r.data ?? EMPTY);
@@ -247,6 +289,7 @@ function Shell() {
     seq.current++;
     setBusy(false);
     setPath(''); setSel(NO_SEL); setPicked([]); setD(false); history.current = []; setResult(null);
+    setTab('bus'); setSigSel(NO_SIG_SEL);
     setLastRun({});
     setPos({ u_crg: { x: 0, y: 0 } });
     dataRef.current = EMPTY; setData(EMPTY);
@@ -369,8 +412,16 @@ function Shell() {
         instances: (spec.instances ?? []).filter((i) => !gone.has(i.name)),
         external: (spec.external ?? []).filter((e) => !gone.has(e.name)),
         connections: (spec.connections ?? []).filter((c) => !gone.has(nodeIdOf(c.m)) && !gone.has(nodeIdOf(c.s))),
-        irqs: (spec.irqs ?? []).filter((x) => !gone.has(nodeIdOf(x.src))),
+        // 中断：来源没了的整条删掉；只是"送给它"的那个 CPU 没了，去掉 cpu
+        irqs: (spec.irqs ?? [])
+          .filter((x) => !gone.has(nodeIdOf(x.src)))
+          .map((x) => (x.cpu && gone.has(x.cpu) ? { ...x, cpu: undefined } : x)),
+        rb_conns: (spec.rb_conns ?? []).filter((c) => !gone.has(nodeIdOf(c.from)) && !gone.has(nodeIdOf(c.to))),
+        dft_conns: (spec.dft_conns ?? []).filter((c) => !gone.has(nodeIdOf(c.from)) && !gone.has(nodeIdOf(c.to))),
+        dbg: (spec.dbg ?? []).filter((x) => !gone.has(nodeIdOf(x.src))),
+        io: (spec.io ?? []).filter((x) => !gone.has(nodeIdOf(x.src))),
       });
+      setSigSel(NO_SIG_SEL);
       setPos((p) => { const n = { ...p }; gone.forEach((g) => delete n[g]); return n; });
       setSel(NO_SEL);
     }
@@ -431,6 +482,112 @@ function Shell() {
     setPicked([]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ports, picked]);
+
+  // ---------------------------------------------------------------- 多视图：一行一根信号，拖一行到另一行 = 改设计描述
+  const sigData = tab === 'bus' ? null : (view?.views?.[tab] ?? null);
+  const rowMap = useMemo(() => {
+    const m = new Map<string, { node: SigNode; row: SigRow }>();
+    sigData?.nodes.forEach((n) => n.rows.forEach((r) => m.set(r.id, { node: n, row: r })));
+    return m;
+  }, [sigData]);
+
+  /** 切换视图：选择清掉；信号视图的右边只留"属性"。 */
+  const switchTab = (t: TabId) => {
+    setTab(t); setSigSel(NO_SIG_SEL); setPicked([]);
+    if (t !== 'bus') setRightTab('props');
+  };
+
+  const sigLink = useCallback((aId: string, bId: string) => {
+    const A = rowMap.get(aId), B = rowMap.get(bId);
+    if (!A || !B || A === B) return;
+    const spec = dataRef.current;
+    const top = [A, B].find((x) => x.node.kind === 'pin');
+    if (tab === 'crg') {
+      // 来源只能是中间的时钟域那一行，或者左边进来的顶层引脚
+      const src = top && top.row.dir === 'in' ? top : [A, B].find((x) => x.node.kind === 'hub' && x.row.kind === 'domain');
+      const dst = src === A ? B : A;
+      if (!src || dst.node.kind !== 'ip') {
+        showToast('时钟复位视图：从中间的时钟域（或左边进来的顶层引脚）拖到右边 IP 的时钟 / 复位那一行');
+        return;
+      }
+      if (src.node.kind === 'hub') {              // 从时钟域拖过来：时钟和复位成组，一起绑到这个域
+        commit(bindRow(spec, dst.node.id, dst.row, src.row.label));
+      } else {                                    // 从顶层引脚拖过来：只绑对应那根（clk 还是 rst 看引脚名）
+        const pin = src.row.label;
+        const ps = rowPorts(dst.row);
+        const rstish = /rst|reset|_n$/.test(pin);
+        const t = ps.find((p) => p.kind === (rstish ? 'rst' : 'clk')) ?? ps[0];
+        commit(bindRow(spec, dst.node.id, dst.row, `top:${pin}`, t.port));
+      }
+      return;
+    }
+    if (tab === 'rb' || tab === 'dft') {
+      const out = [A, B].find((x) => x.row.dir === 'out');
+      const inn = [A, B].find((x) => x.row.dir === 'in');
+      if (!out || !inn || out === inn) { showToast('要从输出那一行拖到输入那一行（顶层引脚也是一头）'); return; }
+      const key = tab === 'rb' ? 'rb_conns' : 'dft_conns';
+      const list = (spec[key] ?? []) as SigLink[];
+      if (list.some((c) => c.from === out.row.id && c.to === inn.row.id)) { showToast('这条连线已经写在 soc.yaml 里了', 'info'); return; }
+      // 一个接收端只能接一根线。已经被显式连线占住的不能接；只是同名自动连上的可以（显式的优先，会替掉自动的）。
+      // 顶层引脚那一头不看：它可能同时是别的视图里导出的引脚，交给后端判断。
+      const taken = inn.node.kind !== 'pin' && list.some((c) => c.from === inn.row.id || c.to === inn.row.id);
+      if (taken) { showToast(`${inn.row.id} 已经连着一条显式连线，先把它删掉`); return; }
+      const same = sigData?.edges.some((e) => e.auto && e.from === out.row.id && e.to === inn.row.id);
+      if (same) { showToast('这两个端口已经同名自动连上了，不用再连', 'info'); return; }
+      commit({ ...spec, [key]: [...list, { from: out.row.id, to: inn.row.id }] });
+      return;
+    }
+    if (tab === 'dbg' || tab === 'io') {
+      const ip = [A, B].find((x) => x.node.kind === 'ip');
+      if (!top || !ip) { showToast('从 IP 的信号那一行拖到顶层引脚（箭头）上：换到这根引脚'); return; }
+      const pin = top.row.label;
+      if (tab === 'dbg') {
+        const list = (spec.dbg ?? []).filter((x) => x.pin !== pin && x.src !== ip.row.id);
+        commit({ ...spec, dbg: [...list, { src: ip.row.id, pin, group: top.row.group || undefined }] });
+      } else {
+        const list = (spec.io ?? []).filter((x) => x.pad !== pin && x.src !== ip.row.id);
+        commit({ ...spec, io: [...list, { pad: pin, src: ip.row.id, group: top.row.group || undefined }] });
+      }
+      setSigSel(NO_SIG_SEL);
+    }
+  }, [rowMap, tab, sigData, commit, showToast]);
+
+  /** 信号视图里按 Delete：删掉选中的那条连线 / 维测 / IO 条目。同名自动连上的线不是 soc.yaml 里写的，删不掉。 */
+  const sigDel = () => {
+    const s = sigSel;
+    const spec = dataRef.current;
+    const pickedRow = s.row ? rowMap.get(s.row) : undefined;
+    if (tab === 'rb' || tab === 'dft') {
+      const key = tab === 'rb' ? 'rb_conns' : 'dft_conns';
+      const list = (spec[key] ?? []) as SigLink[];
+      const edge = s.edge ? sigData?.edges.find((e) => e.id === s.edge) : undefined;
+      const id = pickedRow?.row.id;
+      // 选中的是一条线：删它（两端写反了的也算）；选中的是一行：删掉连在它上面的所有显式连线
+      const drop = list.filter((c) => (edge
+        ? (c.from === edge.from && c.to === edge.to) || (c.from === edge.to && c.to === edge.from)
+        : !!id && (c.from === id || c.to === id)));
+      if (!drop.length) {
+        const auto = edge?.auto || (pickedRow && sigData?.edges.some((e) => e.auto && (e.from === id || e.to === id)));
+        showToast(auto ? '这根线是同名自动连上的，删不掉：要断开就改端口名，或者给它显式连到别处' : '这里没有 soc.yaml 里显式写的连线', 'info');
+        return;
+      }
+      commit({ ...spec, [key]: list.filter((c) => !drop.includes(c)) });
+    } else if (tab === 'dbg' || tab === 'io') {
+      if (!pickedRow) return;
+      const onPin = pickedRow.node.kind === 'pin';
+      const isIt = (ref: string, pin?: string) => (onPin ? pin === pickedRow.row.label : ref === pickedRow.row.id);
+      if (tab === 'dbg') {
+        const list = (spec.dbg ?? []).filter((x) => !isIt(x.src, x.pin));
+        if (list.length === (spec.dbg ?? []).length) { showToast(onPin ? '这根引脚不是维测引脚' : '这个信号没有引出去做维测', 'info'); return; }
+        commit({ ...spec, dbg: list });
+      } else {
+        const list = (spec.io ?? []).filter((x) => !isIt(x.src, x.pad));
+        if (list.length === (spec.io ?? []).length) { showToast(onPin ? '这根引脚不是 IO PAD' : '这个端口没有走 IO', 'info'); return; }
+        commit({ ...spec, io: list });
+      }
+    } else showToast('这个视图里没有可删的东西（时钟复位在右边的"属性"里改）', 'info');
+    setSigSel(NO_SIG_SEL);
+  };
 
   // ---------------------------------------------------------------- React Flow 的节点和连线
   // React Flow 在这里是"受控"的：尺寸、选择这些改动不会自己生效，只通过下面两个回调通知出来，
@@ -512,9 +669,25 @@ function Shell() {
 
   const locate = (d: Diag) => {
     const w = d.where ?? {};
+    // 说的是信号视图里的东西（一根信号线 / 一根顶层引脚）：切到那个视图，选中那一行
+    if (SIG_CODE.test(d.code) && view?.views) {
+      const rowRef = w.inst && w.port ? `${w.inst}.${w.port}` : '';
+      const pinRef = w.pin ? `top:${w.pin}` : '';
+      for (const [t, vd] of Object.entries(view.views)) {
+        const n = vd.nodes.find((x) => x.rows.some((r) => r.id === rowRef || (pinRef && r.id === pinRef)));
+        if (!n) continue;
+        const r = n.rows.find((x) => x.id === rowRef || (pinRef && x.id === pinRef));
+        if (!r) continue;
+        switchTab(t as TabId);
+        setSigSel({ node: n.id, row: r.id, edge: '' });
+        setRightTab('props');
+        return;
+      }
+    }
     const node = view?.nodes.find((n) => n.id === w.inst || n.id === w.ext)
       ?? (w.ip ? view?.nodes.find((n) => n.kind === 'ip' && n.ip === w.ip) : undefined);
-    if (w.conn && view?.edges.some((e) => e.id === w.conn)) setSel({ nodes: [], edges: [w.conn] });
+    if (node && tabRef.current !== 'bus') switchTab('bus');       // 模块只画在总线画布上
+    if (w.conn && view?.edges.some((e) => e.id === w.conn)) { if (tabRef.current !== 'bus') switchTab('bus'); setSel({ nodes: [], edges: [w.conn] }); }
     else if (node) setSel({ nodes: [node.id], edges: [] });
     else if (w.pin) showToast(`这条诊断说的是顶层引脚 ${w.pin}，见控制台的"顶层引脚"`, 'info');
     else if (w.file) showToast(`出错的是文件 ${w.file}`, 'info');
@@ -522,6 +695,7 @@ function Shell() {
 
   const relayout = () => {
     if (!view) return;
+    if (tab !== 'bus') { setSigEpoch((e) => e + 1); return; }   // 信号画布重新挂一遍 = 回到后端算好的分列布局，挂上以后自己适应窗口
     setPos(autoLayout(view));
     window.setTimeout(() => { void fitView({ padding: 0.12, duration: 300 }); }, 60);
   };
@@ -547,7 +721,7 @@ function Shell() {
       case 'validate': case '校验': case 'v': void run('validate', { data: dataRef.current }); break;
       case 'build': case '生成': case 'b': void run('build', { data: dataRef.current }); break;
       case 'check': case '检查': case 'c': void run('check', { data: dataRef.current }); break;
-      case 'layout': case '自动布局': relayout(); say('info', '已按连线分层重新布局'); break;
+      case 'layout': case '自动布局': relayout(); say('info', tab === 'bus' ? '已按连线分层重新布局' : '已回到按列排的布局'); break;
       case 'fit': case '适应窗口': fitAll(); break;
       case 'open': case '打开':
         if (!arg) say('err', '用法：open <soc.yaml 的路径>');
@@ -571,16 +745,23 @@ function Shell() {
   };
 
   // 快捷键：删除 / Ctrl+S 保存 / Ctrl+Z 撤销 / Ctrl+O 打开 / Esc 取消点选
-  const keys = useRef({ del, save, undo, focusPath });
-  keys.current = { del, save, undo, focusPath };
+  const sigSelRef = useRef(sigSel);
+  sigSelRef.current = sigSel;
+  const keys = useRef({ del, sigDel, save, undo, focusPath });
+  keys.current = { del, sigDel, save, undo, focusPath };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
-      if (e.key === 'Escape') { setPicked([]); setSel(NO_SEL); return; }
+      if (e.key === 'Escape') { setPicked([]); setSel(NO_SEL); setSigSel(NO_SIG_SEL); return; }
       const ctrl = e.ctrlKey || e.metaKey;
       if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (selRef.current.nodes.length || selRef.current.edges.length) { e.preventDefault(); keys.current.del(); }
+        // 总线视图删画布上选中的模块 / 连线；信号视图删选中的那根线（总线上的选择在这里看不见，不能被误删）
+        if (tabRef.current === 'bus') {
+          if (selRef.current.nodes.length || selRef.current.edges.length) { e.preventDefault(); keys.current.del(); }
+        } else if (sigSelRef.current.row || sigSelRef.current.edge) {
+          e.preventDefault(); keys.current.sigDel();
+        }
       } else if (ctrl && e.key.toLowerCase() === 's') { e.preventDefault(); void keys.current.save(); }
       else if (ctrl && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); keys.current.undo(); }
       else if (ctrl && e.key.toLowerCase() === 'o') { e.preventDefault(); keys.current.focusPath(); }
@@ -611,8 +792,10 @@ function Shell() {
     { label: '视图', items: [
       { label: '自动布局', action: relayout },
       { label: '适应窗口', action: fitAll },
-      { label: '放大', action: () => void zoomIn({ duration: 200 }) },
-      { label: '缩小', action: () => void zoomOut({ duration: 200 }) },
+      { label: '放大', action: () => zoomStep(1) },
+      { label: '缩小', action: () => zoomStep(-1) },
+      'sep',
+      ...TABS.map((t) => ({ label: `${t.label}视图`, checked: tab === t.id, action: () => switchTab(t.id) })),
       'sep',
       { label: '浅色主题', checked: theme === 'light', action: () => applyTheme('light') },
       { label: '深色主题', checked: theme === 'dark', action: () => applyTheme('dark') },
@@ -687,15 +870,22 @@ function Shell() {
             <span className="dim">— 画布（{view?.top ?? data.top ?? 'soc_top'}）</span>
             {dirty && <span className="dirty-dot" title="有未保存的修改" />}
           </div>
+          {/* 视图切换：总线 + 6 个信号视图（同一个顶层的不同视角） */}
+          <div className="vseg" role="tablist">
+            {TABS.map((t) => (
+              <button key={t.id} role="tab" aria-selected={tab === t.id} className={`vbtn ${tab === t.id ? 'on' : ''}`}
+                      title={t.tip} onClick={() => switchTab(t.id)}>{t.label}</button>
+            ))}
+          </div>
           <span className="grow" />
           <div className="ctools">
             <Tb icon="check" title="校验设计描述" disabled={busy} onClick={() => void run('validate', { data: dataRef.current })} />
-            <Tb icon="network" title="自动布局" onClick={relayout} />
+            <Tb icon="network" title={tab === 'bus' ? '自动布局' : '回到按列排的布局'} onClick={relayout} />
             <Tb icon="fit" title="适应窗口" onClick={fitAll} />
             <span className="sep" />
-            <Tb icon="zoomOut" title="缩小" onClick={() => void zoomOut({ duration: 200 })} />
-            <span className="zoom">{Math.round(zoom * 100)}%</span>
-            <Tb icon="zoomIn" title="放大" onClick={() => void zoomIn({ duration: 200 })} />
+            <Tb icon="zoomOut" title="缩小" onClick={() => zoomStep(-1)} />
+            <span className="zoom">{Math.round((tab === 'bus' ? zoom : sigZoom) * 100)}%</span>
+            <Tb icon="zoomIn" title="放大" onClick={() => zoomStep(1)} />
           </div>
         </div>
         <div className="canvas"
@@ -703,8 +893,12 @@ function Shell() {
              onDrop={(e) => {
                e.preventDefault();
                const ip = e.dataTransfer.getData('text/plain');
-               if (ip) addIp(ip, screenToFlowPosition({ x: e.clientX - 130, y: e.clientY - 24 }));
+               if (!ip) return;
+               // 位置是总线画布的事：信号视图里不能拖放（双击 IP 库里的名字照样能加，哪个视图都行）
+               if (tab !== 'bus') { showToast('IP 要拖到「总线」视图的画布上；或者双击 IP 库里的名字（哪个视图都能加）', 'info'); return; }
+               addIp(ip, screenToFlowPosition({ x: e.clientX - 130, y: e.clientY - 24 }));
              }}>
+          {tab === 'bus' && (
           <ReactFlow
             nodes={rfNodes} edges={rfEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
             onConnect={onConnect} isValidConnection={isValidConnection}
@@ -722,7 +916,17 @@ function Shell() {
               从主口引脚拖到从口引脚 = 整组连接 · 点连线看逐信号表 · APB / AHB 可先点选多个从口再点主口
             </FlowPanel>
           </ReactFlow>
-          {picked.length > 0 && (
+          )}
+          {tab !== 'bus' && sigData && (
+            <SigView key={`${tab}:${sigEpoch}`} data={sigData} sel={sigSel} showMini={showMini}
+                     onReady={(i) => { sigInst.current = i; }} onZoom={setSigZoom}
+                     onRow={(n, r) => setSigSel({ node: n.id, row: r.id, edge: '' })}
+                     onEdge={(id) => setSigSel({ node: '', row: '', edge: id })}
+                     onClear={() => setSigSel(NO_SIG_SEL)}
+                     onLink={sigLink} />
+          )}
+          {tab !== 'bus' && !sigData && <div className="hint pad">这个视图还没有数据，先校验一下设计。</div>}
+          {tab === 'bus' && picked.length > 0 && (
             <div className="picked-tip">已点选 {picked.length} 个从口：点一个同族主口就一次连上（Esc 取消）</div>
           )}
         </div>
@@ -730,18 +934,26 @@ function Shell() {
 
       <aside className="side right">
         <div className="rtabs">
-          <RTab on={rightTab === 'outline'} icon="tree" label="大纲" onClick={() => setRightTab('outline')} />
-          <RTab on={rightTab === 'props'} icon="sliders" label="属性" onClick={() => setRightTab('props')} />
-          <RTab on={rightTab === 'addr'} icon="table" label="地址表" onClick={() => setRightTab('addr')} />
+          {tab === 'bus' && (
+            <>
+              <RTab on={rightTab === 'outline'} icon="tree" label="大纲" onClick={() => setRightTab('outline')} />
+              <RTab on={rightTab === 'props'} icon="sliders" label="属性" onClick={() => setRightTab('props')} />
+              <RTab on={rightTab === 'addr'} icon="table" label="地址表" onClick={() => setRightTab('addr')} />
+            </>
+          )}
+          {tab !== 'bus' && <RTab on icon="sliders" label="属性" onClick={() => undefined} />}
         </div>
-        <div className={`rbody ${rightTab === 'props' ? 'inspector' : ''}`}>
-          {rightTab === 'outline' && <Outline view={view} sel={sel} onSelect={pickFrom} />}
-          {rightTab === 'props' && (
+        <div className={`rbody ${rightTab === 'props' || tab !== 'bus' ? 'inspector' : ''}`}>
+          {tab === 'bus' && rightTab === 'outline' && <Outline view={view} sel={sel} onSelect={pickFrom} />}
+          {tab === 'bus' && rightTab === 'props' && (
             <Inspector spec={data} view={view} catalog={catalog} sel={{ node: selNode, edge: selEdge }}
                        onChange={commit} onDelete={del} onToast={showToast} />
           )}
-          {rightTab === 'addr' && (
+          {tab === 'bus' && rightTab === 'addr' && (
             <AddrTable addr={view?.addr ?? []} selEdge={selEdge} onPick={(tag) => pickFrom({ nodes: [], edges: [tag] })} />
+          )}
+          {tab !== 'bus' && (
+            <SigInspector spec={data} view={view} tab={tab} sel={sigSel} onChange={commit} onToast={showToast} />
           )}
         </div>
       </aside>

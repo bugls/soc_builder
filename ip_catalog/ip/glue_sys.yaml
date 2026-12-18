@@ -1,0 +1,28 @@
+name: glue_sys
+title: 系统粘合逻辑（GLUE_SYS）
+category: glue
+source: glue_sys.v
+shell: shells/glue_sys.v
+clocks:
+- port: clk
+  domain: apb
+resets:
+- port: rst_n
+  pol: low
+  domain: apb
+# 粘合逻辑：RB_CTL 的配置字段、DFT 控制器的扫描控制都按信号线连进来，状态回给 RB_CTL
+signals:
+- cfg_uart_en
+- cfg_uart_baud
+- cfg_spi_en
+- cfg_spi_mode
+- cfg_i2c_en
+- cfg_i2c_div
+- cfg_gpio_en
+- sts_glue_idle
+- sts_pinmux_err
+- dft_scan_en
+- dft_scan_mode
+- dft_test_mode
+- dft_scan_in
+- dft_scan_out

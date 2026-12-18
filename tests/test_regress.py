@@ -11,7 +11,7 @@ from socgen import emit, pipeline, vparse
 
 REPRO = H.PROJECTS / "soc_v2_repro" / "soc.yaml"
 DELIVER_TOP = H.DELIVER / "soc_top_v2.v"
-DEMOS = ["demo_axi", "demo_ahb", "demo_apb_rb", "demo_fabric"]
+DEMOS = ["demo_axi", "demo_ahb", "demo_apb_rb", "demo_fabric", "demo_views"]
 
 # 生成的顶层与交付版逐端口一致（1643 个实例端口、149 个顶层引脚）。
 # 交付包修订 2（2026-12-11）之前有 8 处差异：xbar S1 的 AWLEN / ARLEN 没接到 APB 桥、
@@ -90,6 +90,7 @@ class TestProjectsElaborate(unittest.TestCase):
             "demo_apb_rb": [("axi4", "axi4"), ("apb3", "apb4"), ("apb3", "apb2"), ("custom", "custom")],
             "soc_v2_repro": [("axi4", "axi4"), ("axi4", "axi3"), ("apb3", "apb2")],
             "demo_fabric": [("axi4", "axi4"), ("axi3", "axi3"), ("apb3", "apb2")],
+            "demo_views": [("axi4", "axi4"), ("apb3", "apb3"), ("apb3", "apb2")],
         }
         for name, pairs in want.items():
             d, p = H.plan_file(H.PROJECTS / name / "soc.yaml")

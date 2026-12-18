@@ -1,0 +1,109 @@
+# 多视图演示工程：同一份 soc_top 连线的不同视角。真实 IP 组合：
+#   BOOM 子系统（ChipTop）+ AXI4 交叉开关 + 64->128 位宽转换 + DDR 控制器 + APB3 桥 + SPI / I2C / UART / GPIO
+#   总线视图：ChipTop -> xbar -> (u_ddrc_top / APB 桥 -> RB_CTL / SPI / I2C / UART / GPIO)
+#   时钟复位：u_crg 提供 core / bus / apb / ddrc* 各域；u_ddrc_top.osc_clk、u_glue.clk 直接来自顶层引脚；
+#            u_crg.clk_core 直接输出到顶层引脚 clk_core_out
+#   RB_CTL  ：u_rb 的 cfg_* 同名连到 u_glue（配置字段），sts_* 读回来；cfg_dbg_en 出顶层，cfg_boot_mode 从顶层进
+#   DFT     ：u_dft 给 u_rb / u_glue 分发 dft_scan_en / dft_scan_mode / dft_test_mode，
+#            扫描链 u_dft -> u_rb -> u_glue -> u_dft，扫描时钟 / 复位来自顶层
+#   中断    ：SPI / I2C / UART / GPIO / RB 五个中断送给 u_chiptop（#3 ~ #7）
+#   维测    ：BOOM 的 jtag_TDO / serial_tl_* 和 CRG 的时钟观测直接引到顶层
+#   IO      ：UART / SPI / I2C 的引脚经伪 IO 模块 u_io 送到顶层 PAD
+project: demo_views
+title: 多视图演示（demo_views）
+top: soc_top_views
+
+sync_groups: [[core, bus, ddrc, ddrc_reg, ddrc_ahb, apb]]
+
+instances:
+  - {ip: soc_crg,          name: u_crg}
+  - {ip: ChipTop,          name: u_chiptop}
+  - {ip: axi4_xbar_2x2,    name: u_xbar}
+  - {ip: axi4_w64_to_w128, name: u_upsize}
+  - {ip: axi4_apb_bridge,  name: u_apb_bridge}
+  - {ip: DW_apb_ssi,       name: u_dw_ssi}
+  - {ip: DW_apb_i2c,       name: u_dw_i2c}
+  - {ip: apb_uart_lite,    name: u_uart}
+  - {ip: apb_gpio_lite,    name: u_gpio, params: {WIDTH: 32}}
+  # DDR 控制器 + PHY：AHB 从口原样引到顶层；osc_clk 不走 CRG，直接从顶层引脚进来
+  - {ip: ddrc_top,         name: u_ddrc_top, expose: [ahb], clocks: {osc_clk: top:osc_clk}}
+  - {ip: rb_ctl,           name: u_rb}
+  - {ip: glue_sys,         name: u_glue, clocks: {clk: top:clk_glue}, resets: {rst_n: top:rst_glue_n}}
+  - {ip: dft_ctrl,         name: u_dft}
+
+# 调试 AXI4 主口：顶层引脚，只引出 23 根；旁带信号按协议默认值补齐
+external:
+  - name: dbg
+    proto: axi
+    profile: axi4
+    role: master
+    clock: bus
+    params: {ADDR_W: 32, DATA_W: 64}
+    naming: {prefix: dbg_, style: compact}
+    only: [awvalid, awaddr, awlen, awsize, awready, wvalid, wdata, wstrb, wlast, wready,
+           bvalid, bresp, bready, arvalid, araddr, arlen, arsize, arready, rvalid, rdata,
+           rresp, rlast, rready]
+
+connections:
+  - {m: u_chiptop.axi4_mem_0, s: u_xbar.m0}
+  - {m: dbg,                  s: u_xbar.m1}
+  - {m: u_xbar.s0,            s: u_upsize.m}
+  - {m: u_xbar.s1,            s: u_apb_bridge.axi, window: {base: 0x10000000, size: 0x50000000}}
+  - {m: u_upsize.s,           s: u_ddrc_top.port_1}
+  - {m: u_apb_bridge.apb,     s: u_rb.apb,       base: 0x10001000}
+  - {m: u_apb_bridge.apb,     s: u_gpio.apb,     base: 0x10030000}
+  - {m: u_apb_bridge.apb,     s: u_dw_ssi.apb,   base: 0x10040000}
+  - {m: u_apb_bridge.apb,     s: u_dw_i2c.apb,   base: 0x10050000}
+  - {m: u_apb_bridge.apb,     s: u_uart.apb,     base: 0x54000000}
+
+irqs:
+  - {src: u_dw_ssi.irq, pin: irq_spi,  num: 3, cpu: u_chiptop}
+  - {src: u_dw_i2c.irq, pin: irq_i2c,  num: 4, cpu: u_chiptop}
+  - {src: u_uart.irq,   pin: irq_uart, num: 5, cpu: u_chiptop}
+  - {src: u_gpio.irq,   pin: irq_gpio, num: 6, cpu: u_chiptop}
+  - {src: u_rb.irq,     pin: irq_rb,   num: 7, cpu: u_chiptop}
+
+rb_groups:
+  - {name: uart,   signals: [cfg_uart_en, cfg_uart_baud]}
+  - {name: spi,    signals: [cfg_spi_en, cfg_spi_mode]}
+  - {name: i2c,    signals: [cfg_i2c_en, cfg_i2c_div]}
+  - {name: gpio,   signals: [cfg_gpio_en]}
+  - {name: debug,  signals: [cfg_dbg_en, cfg_boot_mode]}
+  - {name: status, signals: [sts_glue_idle, sts_pinmux_err]}
+
+# 不重名的 cfg_* / sts_* 由 RB_CTL 视图同名自动连到 u_glue；只有这两根要写出来
+rb_conns:
+  - {from: u_rb.cfg_dbg_en,   to: top:cfg_dbg_en,     group: debug}
+  - {from: top:cfg_boot_mode, to: u_rb.cfg_boot_mode, group: debug}
+
+dft_conns:
+  - {from: top:dft_scan_clk,    to: u_dft.dft_scan_clk}
+  - {from: top:dft_scan_rst_n,  to: u_dft.dft_scan_rst_n}
+  - {from: u_dft.dft_scan_en,   to: u_rb.dft_scan_en,      group: scan}
+  - {from: u_dft.dft_scan_en,   to: u_glue.dft_scan_en,    group: scan}
+  - {from: u_dft.dft_scan_mode, to: u_rb.dft_scan_mode,    group: scan}
+  - {from: u_dft.dft_scan_mode, to: u_glue.dft_scan_mode,  group: scan}
+  - {from: u_dft.dft_test_mode, to: u_glue.dft_test_mode,  group: scan}
+  - {from: u_dft.dft_scan_out,  to: u_rb.dft_scan_in,      group: chain}
+  - {from: u_rb.dft_scan_out,   to: u_glue.dft_scan_in,    group: chain}
+  - {from: u_glue.dft_scan_out, to: u_dft.dft_scan_in,     group: chain}
+  - {from: u_dft.dft_done,      to: top:dft_done,          group: scan}
+
+dbg:
+  - {src: u_chiptop.jtag_TDO,                pin: jtag_TDO,                group: jtag}
+  - {src: u_chiptop.serial_tl_bits_out_bits, pin: serial_tl_bits_out_bits, group: serial}
+  - {src: u_chiptop.serial_tl_bits_out_valid, pin: serial_tl_bits_out_valid, group: serial}
+  - {src: u_chiptop.axi4_mem_0_clock,        pin: axi4_mem_0_clock,        group: cpu}
+  - {src: u_chiptop.axi4_mem_0_reset,        pin: axi4_mem_0_reset,        group: cpu}
+  - {src: u_crg.clk_core,                    pin: clk_core_out,            group: clock}
+  - {src: u_crg.clk_locked,                  pin: clk_locked,              group: clock}
+
+io:
+  - {group: uart, pad: pad_uart_txd, src: u_uart.uart_txd}
+  - {group: uart, pad: pad_uart_rxd, src: u_uart.uart_rxd}
+  - {group: spi,  pad: pad_spi_sclk, src: u_dw_ssi.sclk_out}
+  - {group: spi,  pad: pad_spi_mosi, src: u_dw_ssi.txd}
+  - {group: spi,  pad: pad_spi_miso, src: u_dw_ssi.rxd}
+  - {group: spi,  pad: pad_spi_cs_n, src: u_dw_ssi.ss_0_n}
+  - {group: i2c,  pad: pad_i2c_scl,  src: u_dw_i2c.ic_clk_in_a}
+  - {group: i2c,  pad: pad_i2c_sda,  src: u_dw_i2c.ic_data_in_a}
