@@ -1,5 +1,6 @@
-/** 画布上的节点。IP 实例是一张卡片：每个接口一行，行两端是 React Flow 的锚点。
- *  外部引脚组（和顶层打交道的信号）不画成方块，画成一支箭头形的端口标签：尖头指着信号的流向。 */
+/** 画布上的节点（参考 Vivado 块设计的画法）。
+ *  IP 实例是一个模块：头部是实例名，每个接口一行，行两端是引脚（三角形，指着信号的流向）。
+ *  外部引脚组（和顶层打交道的信号）不画成方块，是一支箭头形的端口标签。 */
 import { Handle, Position } from '@xyflow/react';
 import type { Node, NodeProps } from '@xyflow/react';
 import type { ExtNode, IpNode, Port, SNode } from './types';
@@ -17,7 +18,7 @@ export type SocRFNode = Node<SocNodeData, 'soc'>;
 const stateClass = (p: Port): string =>
   /^c\d+$/.test(p.state) ? 'on' : /^r\d+$/.test(p.state) ? 'bad' : p.state;
 
-/** 锚点上的类：按族着色；拖线时能落的放大发亮，不能落的变淡。 */
+/** 引脚上的类：按族着色；拖线时能落的放大发亮，不能落的变淡。 */
 const handleClass = (p: Port, { dragging, canTarget }: Pick<SocNodeData, 'dragging' | 'canTarget'>): string =>
   `f-${famClass(p)} ${dragging ? (canTarget.includes(p.id) ? 'yes' : p.id === dragging ? 'from' : 'no') : ''}`;
 
@@ -37,10 +38,9 @@ function IpCard({ n, data }: { n: IpNode; data: SocNodeData }) {
   return (
     <div className={`soc ip cat-${n.category} ${n.error ? 'bad' : ''}`}>
       <div className="soc-head">
-        <div className="soc-title" title={n.title}>{n.title}</div>
+        <div className="soc-title" title={n.title}>{n.id}</div>
         <div className="soc-sub">
-          <span className="sub-id">{n.id}</span>
-          <span className="sub2">{n.ip}</span>
+          <span className="sub2" title={n.title}>{n.title}</span>
           <span className="tag">{n.example ? '示例空壳' : cat}</span>
         </div>
       </div>
@@ -54,13 +54,12 @@ function IpCard({ n, data }: { n: IpNode; data: SocNodeData }) {
           <div key={p.id} className={`port-row p-${p.side}`}>
             {p.side === 'in' && <Handle type="target" position={Position.Left} id={p.id} className={handleClass(p, data)} />}
             <button
-              className={`chip f-${famClass(p)} s-${stateClass(p)} ${picked.includes(p.id) ? 'pick' : ''}`}
+              className={`pin f-${famClass(p)} s-${stateClass(p)} ${picked.includes(p.id) ? 'pick' : ''}`}
               onClick={(e) => { e.stopPropagation(); onPick(p); }}
               title={`${hint(p)}\n${cat}`}
             >
-              <span className="chip-label">{p.label}</span>
-              <span className="chip-name">{p.name}</span>
-              <span className="chip-n">{p.n}</span>
+              <span className="pin-name">{p.name}</span>
+              <span className="pin-label">{p.label}</span>
             </button>
             {p.side === 'out' && <Handle type="source" position={Position.Right} id={p.id} className={handleClass(p, data)} />}
           </div>
